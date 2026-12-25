@@ -1,34 +1,34 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=clash-rs
-PKG_VERSION:=0.20.30_alpha
+PKG_VERSION:=0.20.31_alpha
 PKG_RELEASE:=1
 
 # 架构映射与 SHA256 校验码
 ifneq ($(findstring x86_64,$(ARCH)),)
   CLASH_TARGET:=x86_64-unknown-linux-musl
-  CLASH_HASH:=8157b28b44cb52cdb8c7fdb52f744c33218fa2c06935abfd5b1b9f3bca76f642
+  CLASH_HASH:=b17549ce3a175bfc512f088f949c6b825370b2598d04795debdab8354fd73395
 else ifneq ($(findstring aarch64,$(ARCH)),)
   CLASH_TARGET:=aarch64-unknown-linux-musl
-  CLASH_HASH:=bcd7dd607f278bbc30eb8c3fe87d925c84afd1767884422307f38301d52cc9f7
+  CLASH_HASH:=7c85df40d3ee384069b86e2b85d7a3f2007daa166628ce365fb7167806893381
 else ifneq ($(findstring arm,$(ARCH)),)
   CLASH_TARGET:=armv7-unknown-linux-musleabihf
-  CLASH_HASH:=d5f6e4e8b1125d04d26691edfa9c831d0e339cee01d518a5e22ccc89ecde8cf4
+  CLASH_HASH:=d26ed798ea832c68c624b3555ff20e155173609a6364d95422993eca4946d76c
 else ifneq ($(findstring riscv64,$(ARCH)),)
   CLASH_TARGET:=riscv64gc-unknown-linux-musl
-  CLASH_HASH:=273c64cdbb14e51f0ac805d20ddd184399153063a7edf207c2cbdfccfa769b07
+  CLASH_HASH:=bc0e1f328d04a99e56447f9bda06ecda7bf06cd7f33586d32d7a8e9f5e9df10d
 else ifneq ($(findstring i386,$(ARCH)),)
   CLASH_TARGET:=i686-unknown-linux-musl
-  CLASH_HASH:=935084ea674d8e094128cd93f4babbdcb738bd1a407a9006bcdc008713a9a490
+  CLASH_HASH:=c86c285c81d4d6bf7f98edeaeccdc282b2eaaec98466fd07542c89c6174a06d5
 else ifneq ($(findstring i686,$(ARCH)),)
   CLASH_TARGET:=i686-unknown-linux-musl
-  CLASH_HASH:=935084ea674d8e094128cd93f4babbdcb738bd1a407a9006bcdc008713a9a490
+  CLASH_HASH:=c86c285c81d4d6bf7f98edeaeccdc282b2eaaec98466fd07542c89c6174a06d5
 endif
 
 PKG_HASH:=$(CLASH_HASH)
 
 PKG_SOURCE:=clash-rs-minimal-$(CLASH_TARGET).tar.gz
-PKG_SOURCE_URL:=https://github.com/CHKayanami/clash-rs/releases/download/v0.20.30-alpha/
+PKG_SOURCE_URL:=https://github.com/CHKayanami/clash-rs/releases/download/v0.20.31-alpha/
 PKG_BUILD_DIR:=$(BUILD_DIR)/clash-rs-minimal-$(CLASH_TARGET)
 
 include $(INCLUDE_DIR)/package.mk
