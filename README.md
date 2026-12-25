@@ -18,7 +18,7 @@ English | [中文](README.zh.md)
 - **ECMP Optimization**: Automatically probes and selects low-latency local source ports across ECMP paths for TCP and QUIC outbounds, with per-node management in mixin settings.
 - **Rich Protocol Support**: Excellent support for protocols including SS, AnyTLS, Hysteria2 (hy2), and VLESS-Vision-Reality. Modules such as SSH, WireGuard, Tailscale, Shadowquic, and Tor are removed in the default kernel. You can quickly switch between `minimal` and `standard` cores using the one-click script:
   ```bash
-  wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/switch_core.sh | ash
+  wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/switch_core.sh | ash
   ```
 - **Streamlined Configuration**: Adapted to the core features of `clash-rs` by removing unsupported redundant configuration items, making the interface cleaner and easier to use.
 
@@ -38,7 +38,7 @@ English | [中文](README.zh.md)
 
 1. **Add Feed**:
    ```bash
-   wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/feed.sh | ash
+   wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/feed.sh | ash
    ```
 
 2. **Install Packages**:
@@ -56,7 +56,7 @@ English | [中文](README.zh.md)
 ### Option B: One-Click Installation from Release
 
 ```bash
-wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/install.sh | ash
+wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/install.sh | ash
 ```
 
 ### Basic Setup
@@ -70,7 +70,7 @@ wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/ins
 ## Uninstall & Reset
 
 ```bash
-wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/uninstall.sh | ash
+wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/uninstall.sh | ash
 ```
 
 ---

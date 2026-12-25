@@ -17,7 +17,7 @@
 - **ECMP 优选**：支持为 TCP 与 QUIC 出站自动探测并筛选低延迟 ECMP 路径对应的本地源端口，可在混入配置中按节点灵活管理。
 - **丰富协议支持**：良好支持 SS、AnyTLS、Hysteria2 (hy2) 及 VLESS-Vision-Reality 等协议；默认内核移除了 SSH、WireGuard、Tailscale、Shadowquic、Tor 等模块，可通过一键脚本快速切换为完整版内核：
   ```bash
-  wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/switch_core.sh | ash
+  wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/switch_core.sh | ash
   ```
 - **配置精简**：针对 `clash-rs` 的核心特性进行了适配，移除了不支持的冗余配置项，使控制界面更加纯粹易用。
 ---
@@ -36,7 +36,7 @@
 
 1. **添加软件源**：
    ```bash
-   wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/feed.sh | ash
+   wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/feed.sh | ash
    ```
 
 2. **安装软件包**：
@@ -54,7 +54,7 @@
 ### 方式 B：从 Release 一键安装
 
 ```bash
-wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/install.sh | ash
+wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/install.sh | ash
 ```
 
 ### 快速配置
@@ -68,7 +68,7 @@ wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/ins
 ## 卸载与重置
 
 ```bash
-wget -O - https://github.com/CHKayanami/OpenWrt-nikki-rs/raw/refs/heads/main/uninstall.sh | ash
+wget -O - https://raw.githubusercontent.com/CHKayanami/OpenWrt-nikki-rs/refs/heads/main/uninstall.sh | ash
 ```
 
 ---
