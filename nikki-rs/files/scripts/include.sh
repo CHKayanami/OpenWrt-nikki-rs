@@ -32,6 +32,7 @@ BRIDGE_NF_CALL_IP6TABLES_FLAG_PATH="$TEMP_DIR/bridge_nf_call_ip6tables.flag"
 UCODE_DIR="$HOME_DIR/ucode"
 INCLUDE_UC="$UCODE_DIR/include.uc"
 MIXIN_UC="$UCODE_DIR/mixin.uc"
+ECMP_UC="$UCODE_DIR/ecmp.uc"
 HIJACK_UT="$UCODE_DIR/hijack.ut"
 
 # scripts

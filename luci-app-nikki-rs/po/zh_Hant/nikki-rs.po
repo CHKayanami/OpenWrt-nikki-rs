@@ -1325,3 +1325,186 @@ msgstr "LAN 連線分類快取"
 
 msgid "Cache LAN TPROXY/TUN decisions to reduce repeated rule matching."
 msgstr "快取 LAN TPROXY/TUN 分流結果，減少重複規則比對。"
+
+msgid "ECMP Optimization"
+msgstr "ECMP 優選"
+
+msgid "Feature Documentation"
+msgstr "功能說明"
+
+msgid "Overwrite ECMP Global Config"
+msgstr "覆寫 ECMP 頂層設定"
+
+msgid "Override top-level ECMP defaults and probing budgets in the generated profile."
+msgstr "覆寫產生設定中的頂層 ECMP 預設參數與探測預算。"
+
+msgid "Source Port Range"
+msgstr "來源連接埠區間"
+
+msgid "Local source port range for ECMP probing (1024-65535, at least 64 usable ports)."
+msgstr "用於 ECMP 探測的本地來源連接埠區間（1024-65535，排除後至少保留 64 個可用連接埠）。"
+
+msgid "Invalid port range. Expected start-end with 1024 <= start <= end <= 65535."
+msgstr "連接埠區間格式無效，請填寫 start-end 且滿足 1024 <= start <= end <= 65535。"
+
+msgid "At least 64 usable ports are required after excluding ports."
+msgstr "排除連接埠後至少需要保留 64 個可用連接埠。"
+
+msgid "Exclude Ports"
+msgstr "排除連接埠"
+
+msgid "Local source ports or port ranges excluded from ECMP probing, e.g. 62500 or 62000-62010."
+msgstr "不參與 ECMP 探測的本地來源連接埠或區間，例如 62500 或 62000-62010。"
+
+msgid "Invalid port or port range. Expected port (1-65535) or start-end."
+msgstr "連接埠或連接埠區間無效，請填寫 1-65535 的連接埠或 start-end 區間。"
+
+msgid "Global Probe Rate"
+msgstr "全域探測速率"
+
+msgid "Maximum global probes per second (1-64)."
+msgstr "全域每秒最大探測次數（1-64）。"
+
+msgid "Global Probe Concurrency"
+msgstr "全域探測並發"
+
+msgid "Maximum global concurrent probes (1-64)."
+msgstr "全域最大並發探測數（1-64）。"
+
+msgid "Selected Target Probe Rate"
+msgstr "選中節點探測速率"
+
+msgid "Maximum probes per second for currently selected outbounds (1-64)."
+msgstr "目前選中出站節點的每秒最大探測次數（1-64）。"
+
+msgid "Selected Target Concurrency"
+msgstr "選中節點探測並發"
+
+msgid "Maximum concurrent probes for currently selected outbounds (1-64)."
+msgstr "目前選中出站節點的最大並發探測數（1-64）。"
+
+msgid "Per-Target Probe Rate"
+msgstr "單節點探測速率"
+
+msgid "Maximum probes per second per outbound (1-32)."
+msgstr "單個出站節點的每秒最大探測次數（1-32）。"
+
+msgid "Per-Target Concurrency"
+msgstr "單節點探測並發"
+
+msgid "Maximum concurrent probes per outbound (1-32)."
+msgstr "單個出站節點的最大並發探測數（1-32）。"
+
+msgid "Cooldown Seconds"
+msgstr "連接埠冷卻時間（秒）"
+
+msgid "Port reuse cooldown duration in seconds (10-600)."
+msgstr "來源連接埠複用冷卻時間，單位秒（10-600）。"
+
+msgid "Enable Node ECMP Config"
+msgstr "啟用節點 ECMP 設定"
+
+msgid "Configure ECMP optimization per proxy node. Disabling an entry explicitly disables ECMP on that node."
+msgstr "依代理節點設定 ECMP 優選參數；關閉某條目的啟用開關將明確關閉該節點的 ECMP。"
+
+msgid "ECMP Node List"
+msgstr "ECMP 節點清單"
+
+msgid "Scan the selected profile, mixin file, and proxy node config to add nodes. Only ECMP-supported protocols are included; remote providers requiring download are ignored."
+msgstr "透過掃描目前選中的設定檔、混入設定檔與節點設定來新增節點，僅包含 ECMP 支援的協定，忽略需要下載的遠端 provider。"
+
+msgid "Edit Node ECMP Config"
+msgstr "編輯節點 ECMP 設定"
+
+msgid "Mixin File"
+msgstr "混入檔案"
+
+msgid "Scanning..."
+msgstr "正在掃描…"
+
+msgid "Scan & Add ECMP Nodes"
+msgstr "掃描並新增 ECMP 節點"
+
+msgid "No ECMP-supported proxy nodes were found in the selected profile, mixin file, or proxy node config."
+msgstr "在目前選中的設定檔、混入檔案與節點設定中未找到支援 ECMP 的節點。"
+
+msgid "Close"
+msgstr "關閉"
+
+msgid "Add Selected"
+msgstr "新增選中節點"
+
+msgid "Found %d supported nodes (%d already added, %d selected)"
+msgstr "共掃描到 %d 個支援節點（已新增 %d 個，目前已選 %d 個）"
+
+msgid "No matching nodes."
+msgstr "沒有符合的節點。"
+
+msgid "Added"
+msgstr "已新增"
+
+msgid "Filter by node tag or protocol..."
+msgstr "依節點 Tag 或協定篩選…"
+
+msgid "Select All"
+msgstr "全選"
+
+msgid "Deselect All"
+msgstr "取消全選"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Failed to scan nodes: %s"
+msgstr "掃描節點失敗：%s"
+
+msgid "Scan & Add Nodes"
+msgstr "掃描並新增節點"
+
+msgid "Node Tag"
+msgstr "節點 Tag"
+
+msgid "Live"
+msgstr "優選"
+
+msgid "Observe"
+msgstr "觀察"
+
+msgid "Strategy"
+msgstr "篩選策略"
+
+msgid "Auto"
+msgstr "自動"
+
+msgid "Percentile"
+msgstr "百分位複測"
+
+msgid "Target Stock"
+msgstr "目標庫存"
+
+msgid "Target number of qualified preferred source ports (4-128). Leave empty to use protocol default (TCP 16 / QUIC 4)."
+msgstr "合格優選來源連接埠目標庫存數（4-128），留空使用協定預設值（TCP 為 16，QUIC 為 4）。"
+
+msgid "Target stock must be between 4 and 128."
+msgstr "目標庫存必須介於 4 與 128 之間。"
+
+msgid "Target stock exceeds usable ports (%d)."
+msgstr "目標庫存超出可用連接埠數（%d）。"
+
+msgid "IP Version"
+msgstr "IP 版本"
+
+msgid "Override global source port range for this node (1024-65535, at least 64 usable ports). Leave empty to inherit global setting."
+msgstr "覆寫該節點的來源連接埠區間（1024-65535，至少保留 64 個可用連接埠），留空繼承頂層設定。"
+
+msgid "Inherit global"
+msgstr "繼承頂層"
+
+msgid "Additional local source ports or ranges to exclude for this node (appended to global exclusions)."
+msgstr "為該節點額外排除的本地來源連接埠或區間（附加到頂層排除連接埠之上）。"
+
+msgid "Disable IPv6 Auto FlowLabel"
+msgstr "停用 IPv6 自動 FlowLabel"
+
+msgid "Disable Linux IPv6 automatic flow label so ECMP hashing stays stable across source ports (recommended)."
+msgstr "停用 Linux IPv6 自動 FlowLabel 以確保 ECMP 雜湊隨來源連接埠穩定（建議開啟）。"

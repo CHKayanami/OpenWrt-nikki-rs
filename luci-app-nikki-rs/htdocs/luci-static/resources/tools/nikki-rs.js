@@ -83,6 +83,13 @@ const callNikkiDebug = rpc.declare({
     expect: { '': {} }
 });
 
+const callNikkiScanEcmpNodes = rpc.declare({
+    object: 'luci.nikki-rs',
+    method: 'scan_ecmp_nodes',
+    params: ['include_mixin_file', 'include_proxy_node'],
+    expect: { '': {} }
+});
+
 const homeDir = '/etc/nikki-rs';
 const profilesDir = `${homeDir}/profiles`;
 const subscriptionsDir = `${homeDir}/subscriptions`;
@@ -251,5 +258,9 @@ return baseclass.extend({
 
     debug: function () {
         return callNikkiDebug();
+    },
+
+    scanEcmpNodes: function (includeMixinFile, includeProxyNode) {
+        return callNikkiScanEcmpNodes(!!includeMixinFile, !!includeProxyNode);
     },
 })

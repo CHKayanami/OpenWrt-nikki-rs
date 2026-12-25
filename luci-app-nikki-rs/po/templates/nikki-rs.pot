@@ -1381,3 +1381,186 @@ msgstr ""
 
 msgid "Cache LAN TPROXY/TUN decisions to reduce repeated rule matching."
 msgstr ""
+
+msgid "ECMP Optimization"
+msgstr ""
+
+msgid "Feature Documentation"
+msgstr ""
+
+msgid "Overwrite ECMP Global Config"
+msgstr ""
+
+msgid "Override top-level ECMP defaults and probing budgets in the generated profile."
+msgstr ""
+
+msgid "Source Port Range"
+msgstr ""
+
+msgid "Local source port range for ECMP probing (1024-65535, at least 64 usable ports)."
+msgstr ""
+
+msgid "Invalid port range. Expected start-end with 1024 <= start <= end <= 65535."
+msgstr ""
+
+msgid "At least 64 usable ports are required after excluding ports."
+msgstr ""
+
+msgid "Exclude Ports"
+msgstr ""
+
+msgid "Local source ports or port ranges excluded from ECMP probing, e.g. 62500 or 62000-62010."
+msgstr ""
+
+msgid "Invalid port or port range. Expected port (1-65535) or start-end."
+msgstr ""
+
+msgid "Global Probe Rate"
+msgstr ""
+
+msgid "Maximum global probes per second (1-64)."
+msgstr ""
+
+msgid "Global Probe Concurrency"
+msgstr ""
+
+msgid "Maximum global concurrent probes (1-64)."
+msgstr ""
+
+msgid "Selected Target Probe Rate"
+msgstr ""
+
+msgid "Maximum probes per second for currently selected outbounds (1-64)."
+msgstr ""
+
+msgid "Selected Target Concurrency"
+msgstr ""
+
+msgid "Maximum concurrent probes for currently selected outbounds (1-64)."
+msgstr ""
+
+msgid "Per-Target Probe Rate"
+msgstr ""
+
+msgid "Maximum probes per second per outbound (1-32)."
+msgstr ""
+
+msgid "Per-Target Concurrency"
+msgstr ""
+
+msgid "Maximum concurrent probes per outbound (1-32)."
+msgstr ""
+
+msgid "Cooldown Seconds"
+msgstr ""
+
+msgid "Port reuse cooldown duration in seconds (10-600)."
+msgstr ""
+
+msgid "Enable Node ECMP Config"
+msgstr ""
+
+msgid "Configure ECMP optimization per proxy node. Disabling an entry explicitly disables ECMP on that node."
+msgstr ""
+
+msgid "ECMP Node List"
+msgstr ""
+
+msgid "Scan the selected profile, mixin file, and proxy node config to add nodes. Only ECMP-supported protocols are included; remote providers requiring download are ignored."
+msgstr ""
+
+msgid "Edit Node ECMP Config"
+msgstr ""
+
+msgid "Mixin File"
+msgstr ""
+
+msgid "Scanning..."
+msgstr ""
+
+msgid "Scan & Add ECMP Nodes"
+msgstr ""
+
+msgid "No ECMP-supported proxy nodes were found in the selected profile, mixin file, or proxy node config."
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Add Selected"
+msgstr ""
+
+msgid "Found %d supported nodes (%d already added, %d selected)"
+msgstr ""
+
+msgid "No matching nodes."
+msgstr ""
+
+msgid "Added"
+msgstr ""
+
+msgid "Filter by node tag or protocol..."
+msgstr ""
+
+msgid "Select All"
+msgstr ""
+
+msgid "Deselect All"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Failed to scan nodes: %s"
+msgstr ""
+
+msgid "Scan & Add Nodes"
+msgstr ""
+
+msgid "Node Tag"
+msgstr ""
+
+msgid "Live"
+msgstr ""
+
+msgid "Observe"
+msgstr ""
+
+msgid "Strategy"
+msgstr ""
+
+msgid "Auto"
+msgstr ""
+
+msgid "Percentile"
+msgstr ""
+
+msgid "Target Stock"
+msgstr ""
+
+msgid "Target number of qualified preferred source ports (4-128). Leave empty to use protocol default (TCP 16 / QUIC 4)."
+msgstr ""
+
+msgid "Target stock must be between 4 and 128."
+msgstr ""
+
+msgid "Target stock exceeds usable ports (%d)."
+msgstr ""
+
+msgid "IP Version"
+msgstr ""
+
+msgid "Override global source port range for this node (1024-65535, at least 64 usable ports). Leave empty to inherit global setting."
+msgstr ""
+
+msgid "Inherit global"
+msgstr ""
+
+msgid "Additional local source ports or ranges to exclude for this node (appended to global exclusions)."
+msgstr ""
+
+msgid "Disable IPv6 Auto FlowLabel"
+msgstr ""
+
+msgid "Disable Linux IPv6 automatic flow label so ECMP hashing stays stable across source ports (recommended)."
+msgstr ""

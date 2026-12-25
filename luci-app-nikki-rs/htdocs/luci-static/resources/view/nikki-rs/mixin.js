@@ -2,11 +2,81 @@
 'require form';
 'require view';
 'require uci';
+'require ui';
 'require fs';
 'require network';
 'require poll';
 'require tools.widgets as widgets';
 'require tools.nikki-rs as nikki';
+
+const ECMP_DOC_URL = 'https://chkayanami.github.io/clash-rs-alpha-docs/configuration/ecmp';
+const ECMP_MIN_PORT = 1024;
+const ECMP_MIN_USABLE_PORTS = 64;
+
+function parseEcmpPortRange(raw) {
+    if (raw == null) return null;
+    const match = /^\s*(\d+)\s*-\s*(\d+)\s*$/.exec(String(raw));
+    if (!match) return null;
+    const start = parseInt(match[1], 10);
+    const end = parseInt(match[2], 10);
+    if (start < ECMP_MIN_PORT || end > 65535 || end < start) return null;
+    return { start: start, end: end };
+}
+
+function parseEcmpExcludePorts(entries) {
+    const raw = [];
+    const list = Array.isArray(entries) ? entries : (entries != null ? [entries] : []);
+    for (const entry of list) {
+        if (entry == null) continue;
+        for (const piece of String(entry).split(',')) {
+            const part = piece.trim();
+            if (!part) continue;
+            const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+            if (rangeMatch) {
+                const start = parseInt(rangeMatch[1], 10);
+                const end = parseInt(rangeMatch[2], 10);
+                if (start < 1 || end > 65535 || end < start) return null;
+                raw.push([start, end]);
+            } else if (/^\d+$/.test(part)) {
+                const port = parseInt(part, 10);
+                if (port < 1 || port > 65535) return null;
+                raw.push([port, port]);
+            } else {
+                return null;
+            }
+        }
+    }
+    raw.sort(function (a, b) {
+        return a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1];
+    });
+    const merged = [];
+    for (const item of raw) {
+        const last = merged[merged.length - 1];
+        if (last && item[0] <= last[1] + 1) {
+            if (item[1] > last[1]) last[1] = item[1];
+        } else {
+            merged.push([item[0], item[1]]);
+        }
+    }
+    return merged;
+}
+
+function countUsableEcmpPorts(range, exclusions) {
+    const total = range.end - range.start + 1;
+    let excluded = 0;
+    for (const pair of exclusions) {
+        const lo = pair[0];
+        const hi = pair[1];
+        if (hi < range.start) continue;
+        if (lo > range.end) break;
+        const overlapLo = Math.max(lo, range.start);
+        const overlapHi = Math.min(hi, range.end);
+        if (overlapLo <= overlapHi) {
+            excluded += overlapHi - overlapLo + 1;
+        }
+    }
+    return Math.max(0, total - excluded);
+}
 
 function isIP(host) {
     if (!host) return false;
@@ -1353,6 +1423,522 @@ return view.extend({
         so.depends('type', /IP-ASN/i);
         so.depends('type', /GEOIP/i);
 
+        s.tab('ecmp', _('ECMP Optimization'));
+
+        o = s.taboption('ecmp', form.DummyValue, '_ecmp_doc', _('Feature Documentation'));
+        o.cfgvalue = function () {
+            return E('a', {
+                href: ECMP_DOC_URL,
+                target: '_blank',
+                rel: 'noopener noreferrer'
+            }, ECMP_DOC_URL);
+        };
+
+        o = s.taboption('ecmp', form.Flag, 'ecmp_global', _('Overwrite ECMP Global Config'),
+            _('Override top-level ECMP defaults and probing budgets in the generated profile.'));
+        o.default = '0';
+        o.rmempty = false;
+
+        function lookupOpt(mapObj, name, section_id) {
+            var res = mapObj.lookupOption(name, section_id);
+            return (Array.isArray(res) && res.length > 0) ? res[0] : null;
+        }
+
+        function getGlobalPortRangeForCheck() {
+            var opt = lookupOpt(m, 'ecmp_port_range', 'mixin');
+            var val = opt ? opt.formvalue('mixin') : uci.get('nikki-rs', 'mixin', 'ecmp_port_range');
+            return parseEcmpPortRange(val || '61000-65535');
+        }
+
+        function getGlobalExclusionsForCheck() {
+            var enabledOpt = lookupOpt(m, 'ecmp_global', 'mixin');
+            var enabled = enabledOpt ? enabledOpt.formvalue('mixin') : uci.get('nikki-rs', 'mixin', 'ecmp_global');
+            if (enabled !== '1') return [];
+            var opt = lookupOpt(m, 'ecmp_exclude_ports', 'mixin');
+            var val = opt ? opt.formvalue('mixin') : uci.get('nikki-rs', 'mixin', 'ecmp_exclude_ports');
+            return L.toArray(val);
+        }
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_port_range', _('Source Port Range'),
+            _('Local source port range for ECMP probing (1024-65535, at least 64 usable ports).'));
+        o.default = '61000-65535';
+        o.placeholder = '61000-65535';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+        o.validate = function (section_id, value) {
+            var range = parseEcmpPortRange(value);
+            if (!range) {
+                return _('Invalid port range. Expected start-end with 1024 <= start <= end <= 65535.');
+            }
+            var exclOpt = lookupOpt(m, 'ecmp_exclude_ports', section_id);
+            var exclVal = exclOpt ? exclOpt.formvalue(section_id) : uci.get('nikki-rs', section_id, 'ecmp_exclude_ports');
+            var exclusions = parseEcmpExcludePorts(L.toArray(exclVal));
+            if (exclusions && countUsableEcmpPorts(range, exclusions) < ECMP_MIN_USABLE_PORTS) {
+                return _('At least 64 usable ports are required after excluding ports.');
+            }
+            return true;
+        };
+
+        o = s.taboption('ecmp', form.DynamicList, 'ecmp_exclude_ports', _('Exclude Ports'),
+            _('Local source ports or port ranges excluded from ECMP probing, e.g. 62500 or 62000-62010.'));
+        o.placeholder = '62000-62010';
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+        o.validate = function (section_id, value) {
+            if (value == null || String(value).trim() === '') return true;
+            if (!parseEcmpExcludePorts(L.toArray(value))) {
+                return _('Invalid port or port range. Expected port (1-65535) or start-end.');
+            }
+            return true;
+        };
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_global_rate', _('Global Probe Rate'),
+            _('Maximum global probes per second (1-64).'));
+        o.datatype = 'range(1, 64)';
+        o.default = '12';
+        o.placeholder = '12';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_global_concurrency', _('Global Probe Concurrency'),
+            _('Maximum global concurrent probes (1-64).'));
+        o.datatype = 'range(1, 64)';
+        o.default = '8';
+        o.placeholder = '8';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_selected_rate', _('Selected Target Probe Rate'),
+            _('Maximum probes per second for currently selected outbounds (1-64).'));
+        o.datatype = 'range(1, 64)';
+        o.default = '8';
+        o.placeholder = '8';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_selected_concurrency', _('Selected Target Concurrency'),
+            _('Maximum concurrent probes for currently selected outbounds (1-64).'));
+        o.datatype = 'range(1, 64)';
+        o.default = '4';
+        o.placeholder = '4';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_per_target_rate', _('Per-Target Probe Rate'),
+            _('Maximum probes per second per outbound (1-32).'));
+        o.datatype = 'range(1, 32)';
+        o.default = '2';
+        o.placeholder = '2';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_per_target_concurrency', _('Per-Target Concurrency'),
+            _('Maximum concurrent probes per outbound (1-32).'));
+        o.datatype = 'range(1, 32)';
+        o.default = '2';
+        o.placeholder = '2';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Value, 'ecmp_cooldown_secs', _('Cooldown Seconds'),
+            _('Port reuse cooldown duration in seconds (10-600).'));
+        o.datatype = 'range(10, 600)';
+        o.default = '125';
+        o.placeholder = '125';
+        o.rmempty = false;
+        o.retain = true;
+        o.depends('ecmp_global', '1');
+
+        o = s.taboption('ecmp', form.Flag, 'ecmp_node', _('Enable Node ECMP Config'),
+            _('Configure ECMP optimization per proxy node. Disabling an entry explicitly disables ECMP on that node.'));
+        o.default = '0';
+        o.rmempty = false;
+
+        o = s.taboption('ecmp', form.SectionValue, '_ecmp_nodes', form.GridSection, 'ecmp_node', _('ECMP Node List'),
+            _('Scan the selected profile, mixin file, and proxy node config to add nodes. Only ECMP-supported protocols are included; remote providers requiring download are ignored.'));
+        o.retain = true;
+        o.depends('ecmp_node', '1');
+
+        var ecmpGrid = o.subsection;
+        ecmpGrid.anonymous = true;
+        ecmpGrid.addremove = true;
+        ecmpGrid.sortable = true;
+        ecmpGrid.nodescriptions = true;
+        ecmpGrid.modaltitle = function (section_id) {
+            var tag = uci.get('nikki-rs', section_id, 'tag');
+            return tag ? '%s - %s'.format(_('Edit Node ECMP Config'), tag) : _('Edit Node ECMP Config');
+        };
+
+        var ecmpGridNode = null;
+        var origEcmpGridRender = ecmpGrid.render;
+        ecmpGrid.render = function () {
+            return Promise.resolve(origEcmpGridRender.apply(this, arguments)).then(function (node) {
+                node.classList.add('nikki-dns2-table', 'nikki-ecmp-table');
+                node.querySelectorAll('.td[data-widget="CBI.DummyValue"]').forEach(function (cell) {
+                    var preview = E('span', {
+                        'class': 'nikki-dns2-preview',
+                        title: cell.textContent.trim()
+                    }, Array.from(cell.childNodes));
+                    cell.replaceChildren(preview);
+                });
+                node.querySelectorAll('.td:not(.cbi-section-actions)').forEach(function (cell) {
+                    cell.title = cell.textContent.trim();
+                });
+                ecmpGridNode = node;
+                return node;
+            });
+        };
+
+        function rerenderEcmpGrid() {
+            var oldNode = ecmpGridNode;
+            return ecmpGrid.load().then(function () {
+                return ecmpGrid.render();
+            }).then(function (newNode) {
+                if (oldNode && oldNode.parentNode) {
+                    oldNode.parentNode.replaceChild(newNode, oldNode);
+                }
+                ecmpGridNode = newNode;
+                m.checkDepends();
+            });
+        }
+
+        function formatEcmpSource(source) {
+            if (source === 'profile') return _('Profile');
+            if (source === 'mixin_file') return _('Mixin File');
+            if (source === 'proxy_node') return _('Proxy Node Config');
+            return source || '';
+        }
+
+        function openScanEcmpNodesModal(btn) {
+            var mixinFileOpt = lookupOpt(m, 'mixin_file_content', 'mixin');
+            var proxyNodeOpt = lookupOpt(m, 'proxy_node', 'mixin');
+            var includeMixinFile = (mixinFileOpt ? mixinFileOpt.formvalue('mixin') : uci.get('nikki-rs', 'mixin', 'mixin_file_content')) === '1';
+            var includeProxyNode = (proxyNodeOpt ? proxyNodeOpt.formvalue('mixin') : uci.get('nikki-rs', 'mixin', 'proxy_node')) === '1';
+
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = _('Scanning...');
+            }
+
+            return nikki.scanEcmpNodes(includeMixinFile, includeProxyNode).then(function (res) {
+                var scanned = (res && Array.isArray(res.nodes)) ? res.nodes : [];
+                if (scanned.length === 0) {
+                    ui.showModal(_('Scan & Add ECMP Nodes'), [
+                        E('p', {}, _('No ECMP-supported proxy nodes were found in the selected profile, mixin file, or proxy node config.')),
+                        E('p', { style: 'opacity: 0.75;' }, _('Supported protocols: %s').format('ss, shadowsocks, http, socks5, anytls, trojan, vmess, vless, ssh, hysteria2 (fixed port), tuic, shadowquic')),
+                        E('div', { 'class': 'right' }, [
+                            E('button', {
+                                type: 'button',
+                                'class': 'cbi-button cbi-button-neutral',
+                                click: ui.hideModal
+                            }, _('Close'))
+                        ])
+                    ]);
+                    return;
+                }
+
+                var existingTags = new Set();
+                uci.sections('nikki-rs', 'ecmp_node').forEach(function (sec) {
+                    if (sec.tag) existingTags.add(sec.tag);
+                });
+
+                var selectedTags = new Set();
+                var searchQuery = '';
+
+                var summaryEl = E('div', { 'class': 'nikki-ecmp-scan-summary' });
+                var listContainer = E('div', { 'class': 'nikki-ecmp-scan-list' });
+                var addBtn = E('button', {
+                    type: 'button',
+                    'class': 'cbi-button cbi-button-positive',
+                    disabled: '',
+                    click: function () {
+                        var toAdd = scanned.filter(function (item) {
+                            return selectedTags.has(item.tag) && !existingTags.has(item.tag);
+                        });
+                        if (toAdd.length === 0) {
+                            ui.hideModal();
+                            return;
+                        }
+                        Promise.resolve(ecmpGrid.parse()).catch(function () {}).then(function () {
+                            toAdd.forEach(function (item) {
+                                var sid = uci.add('nikki-rs', 'ecmp_node');
+                                var ecmp = item.ecmp || null;
+                                uci.set('nikki-rs', sid, 'enabled', ecmp ? (ecmp.enabled ? '1' : '0') : '1');
+                                uci.set('nikki-rs', sid, 'tag', item.tag);
+                                if (item.type) uci.set('nikki-rs', sid, 'protocol', item.type);
+                                uci.set('nikki-rs', sid, 'mode', ecmp && ecmp.mode === 'observe' ? 'observe' : 'live');
+                                uci.set('nikki-rs', sid, 'strategy', ecmp && ecmp.strategy === 'percentile' ? 'percentile' : 'auto');
+                                if (ecmp && ecmp.stock) uci.set('nikki-rs', sid, 'stock', String(ecmp.stock));
+                                if (ecmp && ecmp.port_range) uci.set('nikki-rs', sid, 'port_range', String(ecmp.port_range));
+                                if (ecmp && Array.isArray(ecmp.exclude_ports) && ecmp.exclude_ports.length > 0) {
+                                    uci.set('nikki-rs', sid, 'exclude_ports', ecmp.exclude_ports);
+                                }
+                                var ipVer = (ecmp && (ecmp.ip_version === 'ipv4' || ecmp.ip_version === 'ipv6')) ? ecmp.ip_version : 'auto';
+                                uci.set('nikki-rs', sid, 'ip_version', ipVer);
+                                uci.set('nikki-rs', sid, 'disable_ipv6_autoflowlabel', (ecmp && ecmp.disable_ipv6_autoflowlabel === false) ? '0' : '1');
+                            });
+                            ui.hideModal();
+                            return rerenderEcmpGrid();
+                        });
+                    }
+                }, _('Add Selected'));
+
+                function getVisibleNodes() {
+                    var q = searchQuery.trim().toLowerCase();
+                    if (!q) return scanned;
+                    return scanned.filter(function (item) {
+                        return item.tag.toLowerCase().includes(q) ||
+                            (item.type && item.type.toLowerCase().includes(q)) ||
+                            formatEcmpSource(item.source).toLowerCase().includes(q);
+                    });
+                }
+
+                function updateSummaryAndBtn() {
+                    var addedCount = scanned.filter(function (item) { return existingTags.has(item.tag); }).length;
+                    summaryEl.textContent = _('Found %d supported nodes (%d already added, %d selected)').format(scanned.length, addedCount, selectedTags.size);
+                    addBtn.disabled = selectedTags.size === 0;
+                    addBtn.textContent = selectedTags.size > 0
+                        ? '%s (%d)'.format(_('Add Selected'), selectedTags.size)
+                        : _('Add Selected');
+                }
+
+                function renderScanList() {
+                    var visible = getVisibleNodes();
+                    listContainer.replaceChildren();
+                    if (visible.length === 0) {
+                        listContainer.appendChild(E('div', { 'class': 'nikki-ecmp-scan-empty' }, _('No matching nodes.')));
+                        updateSummaryAndBtn();
+                        return;
+                    }
+                    visible.forEach(function (item) {
+                        var isAdded = existingTags.has(item.tag);
+                        var cb = E('input', {
+                            type: 'checkbox',
+                            checked: (isAdded || selectedTags.has(item.tag)) ? '' : null,
+                            disabled: isAdded ? '' : null
+                        });
+                        if (!isAdded) {
+                            cb.addEventListener('change', function () {
+                                if (cb.checked) selectedTags.add(item.tag);
+                                else selectedTags.delete(item.tag);
+                                updateSummaryAndBtn();
+                            });
+                        }
+                        var badges = [
+                            E('span', { 'class': 'nikki-ecmp-badge' }, item.type || '-'),
+                            E('span', { 'class': 'nikki-ecmp-badge nikki-ecmp-badge-source' }, formatEcmpSource(item.source))
+                        ];
+                        if (item.ecmp && item.ecmp.enabled) {
+                            badges.push(E('span', { 'class': 'nikki-ecmp-badge nikki-ecmp-badge-ecmp' }, 'ECMP'));
+                        }
+                        if (isAdded) {
+                            badges.push(E('span', { 'class': 'nikki-ecmp-badge nikki-ecmp-badge-added' }, _('Added')));
+                        }
+                        var row = E('label', {
+                            'class': 'nikki-ecmp-scan-row' + (isAdded ? ' is-added' : '')
+                        }, [
+                            cb,
+                            E('span', { 'class': 'nikki-ecmp-scan-tag', title: item.tag }, item.tag),
+                            E('span', { 'class': 'nikki-ecmp-scan-badges' }, badges)
+                        ]);
+                        listContainer.appendChild(row);
+                    });
+                    updateSummaryAndBtn();
+                }
+
+                var searchInput = E('input', {
+                    type: 'text',
+                    'class': 'cbi-input-text nikki-ecmp-scan-search',
+                    placeholder: _('Filter by node tag or protocol...'),
+                    input: function (ev) {
+                        searchQuery = ev.target.value || '';
+                        renderScanList();
+                    }
+                });
+
+                renderScanList();
+
+                ui.showModal(_('Scan & Add ECMP Nodes'), [
+                    E('div', { 'class': 'nikki-ecmp-scan-toolbar' }, [
+                        searchInput,
+                        E('div', { 'class': 'nikki-ecmp-scan-actions' }, [
+                            E('button', {
+                                type: 'button',
+                                'class': 'cbi-button cbi-button-action',
+                                click: function () {
+                                    getVisibleNodes().forEach(function (item) {
+                                        if (!existingTags.has(item.tag)) selectedTags.add(item.tag);
+                                    });
+                                    renderScanList();
+                                }
+                            }, _('Select All')),
+                            E('button', {
+                                type: 'button',
+                                'class': 'cbi-button cbi-button-neutral',
+                                click: function () {
+                                    getVisibleNodes().forEach(function (item) {
+                                        selectedTags.delete(item.tag);
+                                    });
+                                    renderScanList();
+                                }
+                            }, _('Deselect All'))
+                        ])
+                    ]),
+                    summaryEl,
+                    listContainer,
+                    E('div', { 'class': 'right nikki-ecmp-scan-footer' }, [
+                        E('button', {
+                            type: 'button',
+                            'class': 'cbi-button cbi-button-neutral',
+                            click: ui.hideModal
+                        }, _('Cancel')),
+                        ' ',
+                        addBtn
+                    ])
+                ]);
+            }).catch(function (err) {
+                ui.showModal(_('Scan & Add ECMP Nodes'), [
+                    E('p', {}, _('Failed to scan nodes: %s').format(err && err.message ? err.message : String(err))),
+                    E('div', { 'class': 'right' }, [
+                        E('button', {
+                            type: 'button',
+                            'class': 'cbi-button cbi-button-neutral',
+                            click: ui.hideModal
+                        }, _('Close'))
+                    ])
+                ]);
+            }).finally(function () {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = _('Scan & Add Nodes');
+                }
+            });
+        }
+
+        ecmpGrid.renderSectionAdd = function () {
+            var btn = E('button', {
+                type: 'button',
+                'class': 'cbi-button cbi-button-add',
+                click: function (ev) {
+                    ev.preventDefault();
+                    openScanEcmpNodesModal(btn);
+                }
+            }, _('Scan & Add Nodes'));
+            return E('div', { 'class': 'cbi-section-create' }, [btn]);
+        };
+
+        so = ecmpGrid.option(form.Flag, 'enabled', _('Enable'));
+        so.width = '8%';
+        so.default = '1';
+        so.editable = true;
+        so.rmempty = false;
+
+        so = ecmpGrid.option(form.Value, 'tag', _('Node Tag'));
+        so.width = '24%';
+        so.rmempty = false;
+        so.readonly = true;
+
+        so = ecmpGrid.option(form.DummyValue, 'protocol', _('Protocol'));
+        so.width = '16%';
+        so.cfgvalue = function (section_id) {
+            return uci.get('nikki-rs', section_id, 'protocol') || '-';
+        };
+
+        so = ecmpGrid.option(form.ListValue, 'mode', _('Mode'));
+        so.width = '14%';
+        so.default = 'live';
+        so.rmempty = false;
+        so.value('live', _('Live'));
+        so.value('observe', _('Observe'));
+
+        so = ecmpGrid.option(form.ListValue, 'strategy', _('Strategy'));
+        so.width = '16%';
+        so.default = 'auto';
+        so.rmempty = false;
+        so.value('auto', _('Auto'));
+        so.value('percentile', _('Percentile'));
+
+        so = ecmpGrid.option(form.Value, 'stock', _('Target Stock'),
+            _('Target number of qualified preferred source ports (4-128). Leave empty to use protocol default (TCP 16 / QUIC 4).'));
+        so.modalonly = true;
+        so.optional = true;
+        so.datatype = 'range(4, 128)';
+        so.placeholder = _('Auto');
+        so.validate = function (section_id, value) {
+            if (value == null || String(value).trim() === '') return true;
+            var num = parseInt(value, 10);
+            if (isNaN(num) || num < 4 || num > 128) {
+                return _('Target stock must be between 4 and 128.');
+            }
+            var prOpt = lookupOpt(this.map, 'port_range', section_id);
+            var prVal = prOpt ? prOpt.formvalue(section_id) : uci.get('nikki-rs', section_id, 'port_range');
+            var range = (prVal && String(prVal).trim() !== '') ? parseEcmpPortRange(prVal) : getGlobalPortRangeForCheck();
+            var epOpt = lookupOpt(this.map, 'exclude_ports', section_id);
+            var epVal = epOpt ? epOpt.formvalue(section_id) : uci.get('nikki-rs', section_id, 'exclude_ports');
+            var mergedExcl = parseEcmpExcludePorts(getGlobalExclusionsForCheck().concat(L.toArray(epVal)));
+            if (range && mergedExcl) {
+                var usable = countUsableEcmpPorts(range, mergedExcl);
+                if (num > usable) {
+                    return _('Target stock exceeds usable ports (%d).').format(usable);
+                }
+            }
+            return true;
+        };
+
+        so = ecmpGrid.option(form.ListValue, 'ip_version', _('IP Version'));
+        so.modalonly = true;
+        so.default = 'auto';
+        so.rmempty = false;
+        so.value('auto', _('Auto'));
+        so.value('ipv4', 'IPv4');
+        so.value('ipv6', 'IPv6');
+
+        so = ecmpGrid.option(form.Value, 'port_range', _('Source Port Range'),
+            _('Override global source port range for this node (1024-65535, at least 64 usable ports). Leave empty to inherit global setting.'));
+        so.modalonly = true;
+        so.optional = true;
+        so.placeholder = _('Inherit global');
+        so.validate = function (section_id, value) {
+            if (value == null || String(value).trim() === '') return true;
+            var range = parseEcmpPortRange(value);
+            if (!range) {
+                return _('Invalid port range. Expected start-end with 1024 <= start <= end <= 65535.');
+            }
+            var epOpt = lookupOpt(this.map, 'exclude_ports', section_id);
+            var epVal = epOpt ? epOpt.formvalue(section_id) : uci.get('nikki-rs', section_id, 'exclude_ports');
+            var mergedExcl = parseEcmpExcludePorts(getGlobalExclusionsForCheck().concat(L.toArray(epVal)));
+            if (mergedExcl && countUsableEcmpPorts(range, mergedExcl) < ECMP_MIN_USABLE_PORTS) {
+                return _('At least 64 usable ports are required after excluding ports.');
+            }
+            return true;
+        };
+
+        so = ecmpGrid.option(form.DynamicList, 'exclude_ports', _('Exclude Ports'),
+            _('Additional local source ports or ranges to exclude for this node (appended to global exclusions).'));
+        so.modalonly = true;
+        so.optional = true;
+        so.placeholder = '62000-62010';
+        so.validate = function (section_id, value) {
+            if (value == null || String(value).trim() === '') return true;
+            if (!parseEcmpExcludePorts(L.toArray(value))) {
+                return _('Invalid port or port range. Expected port (1-65535) or start-end.');
+            }
+            return true;
+        };
+
+        so = ecmpGrid.option(form.Flag, 'disable_ipv6_autoflowlabel', _('Disable IPv6 Auto FlowLabel'),
+            _('Disable Linux IPv6 automatic flow label so ECMP hashing stays stable across source ports (recommended).'));
+        so.modalonly = true;
+        so.default = '1';
+        so.rmempty = false;
+
         s.tab('mixin_file_content', _('Mixin File Content'));
 
         o = s.taboption('mixin_file_content', form.Flag, 'mixin_file_content', _('Enable'), _('Please go to the editor tab to edit the file for mixin'));
@@ -1405,6 +1991,131 @@ return view.extend({
                     white-space: nowrap !important;
                     overflow: hidden;
                     text-overflow: ellipsis;
+                }
+                #cbi-nikki-rs-mixin-_ecmp_nodes > .cbi-value-field {
+                    min-width: 0;
+                    max-width: 100%;
+                    overflow-x: auto;
+                }
+                .nikki-ecmp-table {
+                    width: 100%;
+                    max-width: 100%;
+                    overflow-x: auto;
+                    box-sizing: border-box;
+                }
+                .nikki-ecmp-table .table {
+                    width: 100%;
+                    max-width: 100%;
+                    table-layout: fixed;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th:nth-child(1),
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td:nth-child(1) {
+                    width: 8% !important;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th:nth-child(2),
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td:nth-child(2) {
+                    width: 24% !important;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th:nth-child(3),
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td:nth-child(3) {
+                    width: 16% !important;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th:nth-child(4),
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td:nth-child(4) {
+                    width: 14% !important;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th:nth-child(5),
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td:nth-child(5) {
+                    width: 16% !important;
+                }
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-titles > .th.cbi-section-actions,
+                .nikki-ecmp-table .cbi-section-table .cbi-section-table-row > .td.cbi-section-actions {
+                    width: 22% !important;
+                }
+                .nikki-ecmp-scan-toolbar {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 0.5rem;
+                    align-items: center;
+                    margin-bottom: 0.5rem;
+                }
+                .nikki-ecmp-scan-search {
+                    flex: 1 1 12rem;
+                    min-width: 10rem;
+                }
+                .nikki-ecmp-scan-actions {
+                    display: flex;
+                    gap: 0.4rem;
+                }
+                .nikki-ecmp-scan-summary {
+                    font-size: 0.85em;
+                    opacity: 0.8;
+                    margin-bottom: 0.5rem;
+                }
+                .nikki-ecmp-scan-list {
+                    max-height: 50vh;
+                    overflow-y: auto;
+                    border: 1px solid rgba(128, 128, 128, 0.3);
+                    border-radius: 4px;
+                    margin-bottom: 0.75rem;
+                }
+                .nikki-ecmp-scan-empty {
+                    padding: 1rem;
+                    text-align: center;
+                    opacity: 0.7;
+                }
+                .nikki-ecmp-scan-row {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.5rem;
+                    padding: 0.45rem 0.65rem;
+                    border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+                    cursor: pointer;
+                    margin: 0;
+                }
+                .nikki-ecmp-scan-row:last-child {
+                    border-bottom: none;
+                }
+                .nikki-ecmp-scan-row:hover:not(.is-added) {
+                    background: rgba(128, 128, 128, 0.08);
+                }
+                .nikki-ecmp-scan-row.is-added {
+                    opacity: 0.6;
+                    cursor: default;
+                }
+                .nikki-ecmp-scan-tag {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                    font-weight: 500;
+                }
+                .nikki-ecmp-scan-badges {
+                    display: flex;
+                    flex-shrink: 0;
+                    gap: 0.3rem;
+                    align-items: center;
+                }
+                .nikki-ecmp-badge {
+                    display: inline-block;
+                    font-size: 0.78em;
+                    padding: 0.1rem 0.4rem;
+                    border-radius: 3px;
+                    border: 1px solid rgba(128, 128, 128, 0.35);
+                    background: rgba(128, 128, 128, 0.1);
+                    white-space: nowrap;
+                }
+                .nikki-ecmp-badge-ecmp {
+                    border-color: rgba(46, 160, 67, 0.5);
+                    background: rgba(46, 160, 67, 0.15);
+                }
+                .nikki-ecmp-badge-added {
+                    border-color: rgba(128, 128, 128, 0.45);
+                    opacity: 0.85;
+                }
+                .nikki-ecmp-scan-footer {
+                    margin-top: 0.5rem;
                 }
             `));
             return node;

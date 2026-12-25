@@ -3,7 +3,8 @@
 'use strict';
 
 import { access, popen, writefile } from 'fs';
-import { get_users, get_groups, get_cgroups, load_profile } from '/etc/nikki-rs/ucode/include.uc';
+import { cursor } from 'uci';
+import { get_users, get_groups, get_cgroups, load_profile, scan_ecmp_nodes } from '/etc/nikki-rs/ucode/include.uc';
 
 const methods = {
 	version: {
@@ -127,6 +128,20 @@ const methods = {
 		call: function() {
 			const success = system('/etc/nikki-rs/scripts/debug.sh > /var/log/nikki-rs/debug.log') == 0;
 			return { success: success };
+		}
+	},
+	scan_ecmp_nodes: {
+		args: { include_mixin_file: true, include_proxy_node: true },
+		call: function(req) {
+			const uci = cursor();
+			const opts = {};
+			if (req.args != null && req.args.include_mixin_file != null) {
+				opts.include_mixin_file = !!req.args.include_mixin_file;
+			}
+			if (req.args != null && req.args.include_proxy_node != null) {
+				opts.include_proxy_node = !!req.args.include_proxy_node;
+			}
+			return scan_ecmp_nodes(uci, opts);
 		}
 	}
 };

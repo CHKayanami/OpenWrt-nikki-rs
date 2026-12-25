@@ -279,6 +279,10 @@ if [ -z "$mixin_tun_mtu" ] && [ -n "$mixin_tun_gso_max_size" ]; then
 fi
 uci -q del nikki-rs.mixin.tun_gso_max_size
 
+# ECMP optimization mixin defaults
+mixin_ecmp_global=$(uci -q get nikki-rs.mixin.ecmp_global); [ -z "$mixin_ecmp_global" ] && uci set nikki-rs.mixin.ecmp_global=0
+mixin_ecmp_node=$(uci -q get nikki-rs.mixin.ecmp_node); [ -z "$mixin_ecmp_node" ] && uci set nikki-rs.mixin.ecmp_node=0
+
 # commit
 uci commit nikki-rs
 

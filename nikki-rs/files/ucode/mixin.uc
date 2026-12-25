@@ -5,7 +5,7 @@
 import { readfile } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
-import { uci_bool, uci_int, uci_array, uci_ports, uci_dscps, uci_fwmarks, trim_all, parse_proxy_links, parse_yaml_proxy, load_ip_list } from '/etc/nikki-rs/ucode/include.uc';
+import { uci_bool, uci_int, uci_array, uci_ports, uci_dscps, uci_fwmarks, trim_all, load_uci_proxy_nodes, load_ip_list } from '/etc/nikki-rs/ucode/include.uc';
 
 const uci = cursor();
 const ubus = connect();
@@ -261,27 +261,34 @@ if (uci_bool(uci.get('nikki-rs', 'mixin', 'rule'))) {
 	})
 }
 if (uci_bool(uci.get('nikki-rs', 'mixin', 'proxy_node'))) {
-	config['nikki-proxies'] = [];
-	uci.foreach('nikki-rs', 'proxy_node', (section) => {
-		if (!uci_bool(section.enabled)) {
-			return;
-		}
-		let parsed_list = null;
-		if (section.yaml != null && length(trim(section.yaml)) > 0) {
-			parsed_list = parse_yaml_proxy(section.yaml);
-		}
-		if (parsed_list == null && section.link != null && length(trim(section.link)) > 0) {
-			parsed_list = parse_proxy_links(section.link);
-		}
-		if (parsed_list != null) {
-			for (let p in parsed_list) {
-				if (section.name != null && length(trim(section.name)) > 0 && length(parsed_list) == 1) {
-					p.name = section.name;
-				}
-				push(config['nikki-proxies'], p);
-			}
-		}
-	});
+	config['nikki-proxies'] = load_uci_proxy_nodes(uci, true);
+}
+
+if (uci_bool(uci.get('nikki-rs', 'mixin', 'ecmp_global'))) {
+	const ecmp_int = (key, fallback) => {
+		const raw = trim(sprintf('%s', uci.get('nikki-rs', 'mixin', key) ?? ''));
+		if (length(raw) == 0) return fallback;
+		const parsed = uci_int(raw);
+		return parsed != null && parsed == parsed ? parsed : fallback;
+	};
+	const ecmp = {
+		'port-range': trim(sprintf('%s', uci.get('nikki-rs', 'mixin', 'ecmp_port_range') ?? '')) || '61000-65535',
+		'global-rate': ecmp_int('ecmp_global_rate', 12),
+		'global-concurrency': ecmp_int('ecmp_global_concurrency', 8),
+		'per-target-rate': ecmp_int('ecmp_per_target_rate', 2),
+		'per-target-concurrency': ecmp_int('ecmp_per_target_concurrency', 2),
+		'selected-rate': ecmp_int('ecmp_selected_rate', 8),
+		'selected-concurrency': ecmp_int('ecmp_selected_concurrency', 4),
+		'cooldown-secs': ecmp_int('ecmp_cooldown_secs', 125)
+	};
+	const exclude_ports = filter(
+		map(uci_array(uci.get('nikki-rs', 'mixin', 'ecmp_exclude_ports')), (v) => trim(sprintf('%s', v ?? ''))),
+		(v) => length(v) > 0
+	);
+	if (length(exclude_ports) > 0) {
+		ecmp['exclude-ports'] = exclude_ports;
+	}
+	config['ecmp'] = ecmp;
 }
 
 if (uci_bool(uci.get('nikki-rs', 'ebpf', 'enabled'))) {

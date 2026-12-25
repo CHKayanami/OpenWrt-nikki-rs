@@ -49,6 +49,7 @@ define Package/nikki-rs/install
 
 	$(INSTALL_BIN) $(CURDIR)/files/ucode/include.uc $(1)/etc/nikki-rs/ucode/include.uc
 	$(INSTALL_BIN) $(CURDIR)/files/ucode/mixin.uc $(1)/etc/nikki-rs/ucode/mixin.uc
+	$(INSTALL_BIN) $(CURDIR)/files/ucode/ecmp.uc $(1)/etc/nikki-rs/ucode/ecmp.uc
 	$(INSTALL_BIN) $(CURDIR)/files/ucode/hijack.ut $(1)/etc/nikki-rs/ucode/hijack.ut
 
 	$(INSTALL_BIN) $(CURDIR)/files/scripts/include.sh $(1)/etc/nikki-rs/scripts/include.sh

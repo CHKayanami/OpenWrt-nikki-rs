@@ -1,4 +1,4 @@
-import { readfile, popen, writefile } from 'fs';
+import { access, mkdir, popen, readfile, realpath, stat, unlink, writefile } from 'fs';
 
 export function uci_bool(obj) {
 	return obj == null ? null : obj == '1';
@@ -729,22 +729,43 @@ export function parse_proxy_links(content) {
 	return proxies;
 };
 
+export function shell_quote(str) {
+	return "'" + replace(sprintf('%s', str ?? ''), /'/g, "'\\''") + "'";
+};
+
 export function parse_yaml_proxy(str) {
 	if (str == null) return null;
 	str = trim(str);
 	if (length(str) == 0) return null;
 	if (substr(str, 0, 1) == '{' && substr(str, -1) == '}') {
-		const obj = json(str);
+		let obj = null;
+		try {
+			obj = json(str);
+		} catch (e) {
+			obj = null;
+		}
 		return obj != null ? [obj] : null;
 	}
-	const tmpfile = '/var/run/nikki-rs/proxy_tmp.yaml';
-	writefile(tmpfile, str);
-	const process = popen(`yq -M -p yaml -o json ${tmpfile}`);
+	mkdir('/var/run/nikki-rs');
+	let tmpfile = '/var/run/nikki-rs/proxy_tmp.yaml';
+	if (writefile(tmpfile, str) == null) {
+		tmpfile = '/tmp/nikki-rs-proxy_tmp.yaml';
+		if (writefile(tmpfile, str) == null) return null;
+	}
+	const process = popen(`yq -M -p yaml -o json 'explode(.)' ${shell_quote(tmpfile)} 2>/dev/null`);
 	let result = null;
 	if (process) {
-		result = json(process);
+		const raw = process.read('all');
 		process.close();
+		if (raw != null && length(trim(raw)) > 0) {
+			try {
+				result = json(raw);
+			} catch (e) {
+				result = null;
+			}
+		}
 	}
+	unlink(tmpfile);
 	if (result != null) {
 		if (type(result) == 'object') {
 			return [result];
@@ -753,4 +774,313 @@ export function parse_yaml_proxy(str) {
 		}
 	}
 	return null;
+};
+
+export const ECMP_SUPPORTED_PROTOCOLS = [
+	'ss',
+	'shadowsocks',
+	'http',
+	'socks5',
+	'anytls',
+	'trojan',
+	'vmess',
+	'vless',
+	'ssh',
+	'hysteria2',
+	'tuic',
+	'shadowquic'
+];
+
+export function is_ecmp_supported_proxy(proxy) {
+	if (type(proxy) != 'object' || proxy == null) {
+		return false;
+	}
+	if (type(proxy.name) != 'string' || length(trim(proxy.name)) == 0) {
+		return false;
+	}
+	if (type(proxy.type) != 'string') {
+		return false;
+	}
+	const proto = lc(trim(proxy.type));
+	if (index(ECMP_SUPPORTED_PROTOCOLS, proto) < 0) {
+		return false;
+	}
+	const dialer = proxy['dialer-proxy'] ?? proxy['connect-via'];
+	if (dialer != null && length(trim(sprintf('%s', dialer))) > 0) {
+		return false;
+	}
+	if (proto == 'hysteria2') {
+		const ports = proxy.ports;
+		if (ports != null && length(trim(sprintf('%s', ports))) > 0) {
+			return false;
+		}
+	}
+	return true;
+};
+
+export function load_yaml_file(filepath) {
+	if (type(filepath) != 'string' || length(filepath) == 0 || !access(filepath, 'r')) {
+		return null;
+	}
+	const process = popen(`yq -M -p yaml -o json 'explode(.)' ${shell_quote(filepath)} 2>/dev/null`);
+	if (!process) {
+		return null;
+	}
+	const raw = process.read('all');
+	process.close();
+	if (raw == null || length(trim(raw)) == 0) {
+		return null;
+	}
+	try {
+		return json(raw);
+	} catch (e) {
+		return null;
+	}
+};
+
+export function resolve_provider_path(path_str, run_dir) {
+	if (type(path_str) != 'string') {
+		return null;
+	}
+	const p = trim(path_str);
+	if (length(p) == 0) {
+		return null;
+	}
+	const candidate = substr(p, 0, 1) == '/'
+		? p
+		: `${run_dir || '/etc/nikki-rs/run'}/${p}`;
+	if (!access(candidate, 'r')) {
+		return null;
+	}
+	return candidate;
+};
+
+export const ECMP_WRITABLE_PROVIDER_PREFIXES = [
+	'/etc/nikki-rs/providers/',
+	'/etc/nikki-rs/run/',
+	'/etc/nikki-rs/profiles/',
+	'/etc/nikki-rs/subscriptions/'
+];
+
+export function resolve_writable_provider_path(path_str, run_dir, exclude_path) {
+	const candidate = resolve_provider_path(path_str, run_dir);
+	if (candidate == null) {
+		return null;
+	}
+	const real = realpath(candidate);
+	if (real == null) {
+		return null;
+	}
+	const st = stat(real);
+	if (st == null || st.type != 'file') {
+		return null;
+	}
+	const excluded = exclude_path ? (realpath(exclude_path) ?? exclude_path) : null;
+	if (real == '/etc/nikki-rs/run/config.yaml' || (excluded != null && real == excluded)) {
+		return null;
+	}
+	let allowed = false;
+	for (let prefix in ECMP_WRITABLE_PROVIDER_PREFIXES) {
+		if (index(real, prefix) == 0) {
+			allowed = true;
+			break;
+		}
+	}
+	if (!allowed) {
+		return null;
+	}
+	return real;
+};
+
+export function load_uci_proxy_nodes(uci_cursor, force_include) {
+	const result = [];
+	if (!force_include && !uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'proxy_node'))) {
+		return result;
+	}
+	uci_cursor.foreach('nikki-rs', 'proxy_node', (section) => {
+		if (!uci_bool(section.enabled)) {
+			return;
+		}
+		let parsed_list = null;
+		if (section.yaml != null && length(trim(section.yaml)) > 0) {
+			parsed_list = parse_yaml_proxy(section.yaml);
+		}
+		if (parsed_list == null && section.link != null && length(trim(section.link)) > 0) {
+			parsed_list = parse_proxy_links(section.link);
+		}
+		if (parsed_list != null) {
+			for (let p in parsed_list) {
+				if (section.name != null && length(trim(section.name)) > 0 && length(parsed_list) == 1) {
+					p.name = section.name;
+				}
+				push(result, p);
+			}
+		}
+	});
+	return result;
+};
+
+export function normalize_ecmp_option(raw) {
+	if (raw == null) {
+		return null;
+	}
+	if (type(raw) == 'bool') {
+		return {
+			enabled: raw,
+			mode: 'live',
+			strategy: 'auto',
+			stock: '',
+			port_range: '',
+			exclude_ports: [],
+			ip_version: 'auto',
+			disable_ipv6_autoflowlabel: true
+		};
+	}
+	if (type(raw) != 'object') {
+		return null;
+	}
+	let enabled = true;
+	if (raw.enabled != null) {
+		enabled = !!raw.enabled;
+	} else if (raw.enable != null) {
+		enabled = !!raw.enable;
+	}
+	let exclude_ports = [];
+	if (type(raw['exclude-ports']) == 'array') {
+		for (let item in raw['exclude-ports']) {
+			const s = trim(sprintf('%s', item ?? ''));
+			if (length(s) > 0) {
+				push(exclude_ports, s);
+			}
+		}
+	} else if (raw['exclude-ports'] != null) {
+		const s = trim(sprintf('%s', raw['exclude-ports']));
+		if (length(s) > 0) {
+			push(exclude_ports, s);
+		}
+	}
+	const mode = raw.mode == 'observe' ? 'observe' : 'live';
+	const strategy = raw.strategy == 'percentile' ? 'percentile' : 'auto';
+	const ip_version = index(['auto', 'ipv4', 'ipv6'], raw['ip-version']) >= 0 ? raw['ip-version'] : 'auto';
+	return {
+		enabled: enabled,
+		mode: mode,
+		strategy: strategy,
+		stock: raw.stock != null ? sprintf('%s', raw.stock) : '',
+		port_range: raw['port-range'] != null ? sprintf('%s', raw['port-range']) : '',
+		exclude_ports: exclude_ports,
+		ip_version: ip_version,
+		disable_ipv6_autoflowlabel: raw['disable-ipv6-autoflowlabel'] == null ? true : !!raw['disable-ipv6-autoflowlabel']
+	};
+};
+
+function collect_file_provider_proxies(doc, source, out) {
+	if (type(doc) != 'object' || type(doc['proxy-providers']) != 'object') {
+		return;
+	}
+	for (let pname in keys(doc['proxy-providers'])) {
+		const pdef = doc['proxy-providers'][pname];
+		if (type(pdef) != 'object') {
+			continue;
+		}
+		const ptype = type(pdef.type) == 'string' ? lc(trim(pdef.type)) : '';
+		// Ignore remote providers requiring download (e.g. http)
+		if (ptype != 'file') {
+			continue;
+		}
+		const resolved = resolve_provider_path(pdef.path);
+		if (resolved == null) {
+			continue;
+		}
+		const pdoc = load_yaml_file(resolved);
+		if (type(pdoc) == 'object' && type(pdoc.proxies) == 'array') {
+			for (let p in pdoc.proxies) {
+				push(out, { proxy: p, source: source });
+			}
+		}
+	}
+}
+
+export function scan_ecmp_nodes(uci_cursor, opts) {
+	const collected = [];
+
+	const include_proxy_node = (opts != null && opts.include_proxy_node != null)
+		? !!opts.include_proxy_node
+		: uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'proxy_node'));
+	if (include_proxy_node) {
+		const proxy_nodes = load_uci_proxy_nodes(uci_cursor, true);
+		for (let p in proxy_nodes) {
+			push(collected, { proxy: p, source: 'proxy_node' });
+		}
+	}
+
+	const include_mixin_file = (opts != null && opts.include_mixin_file != null)
+		? !!opts.include_mixin_file
+		: uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'mixin_file_content'));
+	if (include_mixin_file) {
+		const mixin_doc = load_yaml_file('/etc/nikki-rs/mixin.yaml');
+		if (type(mixin_doc) == 'object') {
+			if (type(mixin_doc['nikki-proxies']) == 'array') {
+				for (let p in mixin_doc['nikki-proxies']) {
+					push(collected, { proxy: p, source: 'mixin_file' });
+				}
+			}
+			if (type(mixin_doc.proxies) == 'array') {
+				for (let p in mixin_doc.proxies) {
+					push(collected, { proxy: p, source: 'mixin_file' });
+				}
+			}
+			collect_file_provider_proxies(mixin_doc, 'mixin_file', collected);
+		}
+	}
+
+	const profile = uci_cursor.get('nikki-rs', 'config', 'profile');
+	if (type(profile) == 'string' && length(profile) > 0) {
+		const colon = index(profile, ':');
+		if (colon > 0) {
+			const profile_type = substr(profile, 0, colon);
+			const profile_id = substr(profile, colon + 1);
+			let profile_path = null;
+			if (length(profile_id) > 0 && index(profile_id, '/') < 0 && index(profile_id, '..') < 0) {
+				if (profile_type == 'file') {
+					profile_path = `/etc/nikki-rs/profiles/${profile_id}`;
+				} else if (profile_type == 'subscription') {
+					profile_path = `/etc/nikki-rs/subscriptions/${profile_id}.yaml`;
+				}
+			}
+			if (profile_path != null) {
+				const profile_doc = load_yaml_file(profile_path);
+				if (type(profile_doc) == 'object') {
+					if (type(profile_doc.proxies) == 'array') {
+						for (let p in profile_doc.proxies) {
+							push(collected, { proxy: p, source: 'profile' });
+						}
+					}
+					collect_file_provider_proxies(profile_doc, 'profile', collected);
+				}
+			}
+		}
+	}
+
+	const nodes = [];
+	const seen = {};
+	for (let item in collected) {
+		const p = item.proxy;
+		if (!is_ecmp_supported_proxy(p)) {
+			continue;
+		}
+		const tag = p.name;
+		if (exists(seen, tag)) {
+			continue;
+		}
+		seen[tag] = true;
+		push(nodes, {
+			tag: tag,
+			type: lc(trim(p.type)),
+			source: item.source,
+			ecmp: normalize_ecmp_option(p.ecmp)
+		});
+	}
+
+	return { nodes: nodes };
 };

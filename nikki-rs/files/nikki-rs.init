@@ -94,6 +94,9 @@ mixin_profile() (
 	if [ "$overwrite_asn_mmdb" = 1 ]; then
 		yq -M -i 'del(.asn-mmdb) | del(.asn-mmdb-download-url)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 	fi
+	if [ "$overwrite_ecmp_global" = 1 ]; then
+		yq -M -i 'del(.ecmp)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
+	fi
 	if [ "$ui_internal" = 1 ]; then
 		yq -M -i 'del(.external-ui) | del(.external-ui-name) | del(.external-ui-url)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 	fi
@@ -110,7 +113,10 @@ mixin_profile() (
 	else
 		set -- "$RUN_PROFILE_PATH" "$mixin_tmpdir/mixin.yaml"
 	fi
-	yq -M -i eval-all '... comments="" | . as $item ireduce ({}; . as $acc | ($acc * $item) | .dns2 = ($item.dns2 // $acc.dns2) | ."nikki-proxies" = (($acc."nikki-proxies" // []) + ($item."nikki-proxies" // [])) | ."nikki-proxy-groups" = (($acc."nikki-proxy-groups" // []) + ($item."nikki-proxy-groups" // [])) | ."nikki-rules" = (($acc."nikki-rules" // []) + ($item."nikki-rules" // [])) ) | .proxies = .nikki-proxies + .proxies | del(.nikki-proxies) | .proxy-groups = .nikki-proxy-groups + .proxy-groups | del(.nikki-proxy-groups) | .rules = .nikki-rules + .rules | del(.nikki-rules) | explode(.)' "$@" 2>> "$APP_LOG_PATH" || exit 1
+	yq -M -i eval-all '... comments="" | . as $item ireduce ({}; . as $acc | ($acc * $item) | .dns2 = ($item.dns2 // $acc.dns2) | .ecmp = ($item.ecmp // $acc.ecmp) | ."nikki-proxies" = (($acc."nikki-proxies" // []) + ($item."nikki-proxies" // [])) | ."nikki-proxy-groups" = (($acc."nikki-proxy-groups" // []) + ($item."nikki-proxy-groups" // [])) | ."nikki-rules" = (($acc."nikki-rules" // []) + ($item."nikki-rules" // [])) ) | .proxies = .nikki-proxies + .proxies | del(.nikki-proxies) | .proxy-groups = .nikki-proxy-groups + .proxy-groups | del(.nikki-proxy-groups) | .rules = .nikki-rules + .rules | del(.nikki-rules) | explode(.)' "$@" 2>> "$APP_LOG_PATH" || exit 1
+	if [ "$ecmp_node" = 1 ]; then
+		ucode -S "$ECMP_UC" "$RUN_PROFILE_PATH" "$RUN_DIR" "$ecmp_backup_dir" 2>> "$APP_LOG_PATH" || exit 1
+	fi
 	if [ "$proxy_enabled" = 1 ]; then
 		if yq -M -e 'has("tun")' "$RUN_PROFILE_PATH" > /dev/null 2>&1; then
 			yq -M -i '(.tun) |= (.auto-route = false | .auto-redirect = false | .auto-detect-interface = false | .disable-icmp-forwarding = true)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
@@ -170,7 +176,7 @@ start_service() {
 	config_get rlimit_nofile_hard "procd" "rlimit_nofile_hard" "$(ulimit -Hn)"
 	## mixin config
 	### overwrite
-	local overwrite_authentication overwrite_tun_dns_hijack overwrite_fake_ip_filter overwrite_black_filter overwrite_hosts overwrite_dns_nameserver overwrite_dns_proxy_server_nameserver overwrite_dns_nameserver_policy ui_internal overwrite_sniffer_force_domain_name overwrite_sniffer_ignore_domain_name overwrite_sniffer_sniff overwrite_mmdb overwrite_geosite overwrite_asn_mmdb
+	local overwrite_authentication overwrite_tun_dns_hijack overwrite_fake_ip_filter overwrite_black_filter overwrite_hosts overwrite_dns_nameserver overwrite_dns_proxy_server_nameserver overwrite_dns_nameserver_policy ui_internal overwrite_sniffer_force_domain_name overwrite_sniffer_ignore_domain_name overwrite_sniffer_sniff overwrite_mmdb overwrite_geosite overwrite_asn_mmdb overwrite_ecmp_global ecmp_node
 	config_get_bool overwrite_authentication "mixin" "authentication" 0
 	config_get_bool overwrite_tun_dns_hijack "mixin" "tun_dns_hijack" 0
 	config_get_bool overwrite_fake_ip_filter "mixin" "fake_ip_filter" 0
@@ -186,6 +192,8 @@ start_service() {
 	config_get_bool overwrite_mmdb "mixin" "overwrite_mmdb" 0
 	config_get_bool overwrite_geosite "mixin" "overwrite_geosite" 0
 	config_get_bool overwrite_asn_mmdb "mixin" "overwrite_asn_mmdb" 0
+	config_get_bool overwrite_ecmp_global "mixin" "ecmp_global" 0
+	config_get_bool ecmp_node "mixin" "ecmp_node" 0
 	### mixin file content
 	local mixin_file_content
 	config_get_bool mixin_file_content "mixin" "mixin_file_content" 0
@@ -243,8 +251,29 @@ start_service() {
 		return
 	fi
 	# mixin
+	local ecmp_backup_dir=""
+	rollback_ecmp_providers() {
+		if [ -n "$ecmp_backup_dir" ] && [ -d "$ecmp_backup_dir" ]; then
+			if [ -f "$ecmp_backup_dir/rollback.json" ]; then
+				log "Mixin" "Rollback modified ECMP file providers."
+				ucode -S "$ECMP_UC" --rollback "$ecmp_backup_dir" 2>> "$APP_LOG_PATH" || true
+			fi
+			rm -rf "$ecmp_backup_dir"
+			ecmp_backup_dir=""
+		fi
+	}
+	cleanup_ecmp_backup() {
+		if [ -n "$ecmp_backup_dir" ] && [ -d "$ecmp_backup_dir" ]; then
+			rm -rf "$ecmp_backup_dir"
+			ecmp_backup_dir=""
+		fi
+	}
 	if [ "$core_only" = 0 ]; then
+		if [ "$ecmp_node" = 1 ]; then
+			ecmp_backup_dir=$(mktemp -d "$TEMP_DIR/ecmp-backup.XXXXXX") || return 1
+		fi
 		if ! mixin_profile; then
+			rollback_ecmp_providers
 			log "Mixin" "Mixin failed. Please check the app log."
 			log "App" "Exit."
 			return 1
@@ -255,6 +284,7 @@ start_service() {
 		log "Profile" "Checking..."
 		if [ "$ipv4_dns_hijack" = 1 ] || [ "$ipv6_dns_hijack" = 1 ]; then
 			if yq -M -e '((.dns2.enable == true and .dns2.listen != null) or (.dns2.enable != true and .dns.enable == true and .dns.listen != null)) | not' "$RUN_PROFILE_PATH" > /dev/null 2>&1; then
+				rollback_ecmp_providers
 				log "Profile" "Check failed."
 				log "Profile" "DNS should be enabled and listen should be defined."
 				log "App" "Exit."
@@ -263,6 +293,7 @@ start_service() {
 		fi
 		if [ "$tcp_mode" = "redirect" ]; then
 			if yq -M -e "(has(\"redir-port\") or (has(\"listeners\") and .listeners | any_c(.name == \"$redirect_listener_name\" and .type == \"redir\"))) | not" "$RUN_PROFILE_PATH" > /dev/null 2>&1; then
+				rollback_ecmp_providers
 				log "Profile" "Check failed."
 				log "Profile" "Redirect Port/Listener should be defined."
 				log "App" "Exit."
@@ -271,6 +302,7 @@ start_service() {
 		fi
 		if [ "$tcp_mode" = "tproxy" ] || [ "$udp_mode" = "tproxy" ]; then
 			if yq -M -e "(has(\"tproxy-port\") or (has(\"listeners\") and .listeners | any_c(.name == \"$tproxy_listener_name\" and .type == \"tproxy\"))) | not" "$RUN_PROFILE_PATH" > /dev/null 2>&1; then
+				rollback_ecmp_providers
 				log "Profile" "Check failed."
 				log "Profile" "TPROXY Port/Listener should be defined."
 				log "App" "Exit."
@@ -279,6 +311,7 @@ start_service() {
 		fi
 		if [ "$tcp_mode" = "tun" ] || [ "$udp_mode" = "tun" ]; then
 			if ! yq -M -e "((.tun.enable == true and .tun.device != null) or ((.listeners // []) | any_c(.name == \"$tun_listener_name\" and .type == \"tun\" and .device != null)))" "$RUN_PROFILE_PATH" >> "$APP_LOG_PATH" 2>&1; then
+				rollback_ecmp_providers
 				log "Profile" "Check failed."
 				log "Profile" "TUN should be defined."
 				log "App" "Exit."
@@ -289,6 +322,7 @@ start_service() {
 	elif [ "$core_only" = 0 ] && [ "$ebpf_enabled" = 1 ]; then
 		log "Profile" "Checking eBPF..."
 		if yq -M -e '(has("ebpf") and (.ebpf | .enable)) | not' "$RUN_PROFILE_PATH" > /dev/null 2>&1; then
+			rollback_ecmp_providers
 			log "Profile" "Check failed."
 			log "Profile" "eBPF should be enabled and defined."
 			log "App" "Exit."
@@ -302,12 +336,14 @@ start_service() {
 		if $PROG -d "$RUN_DIR" -t >> "$CORE_LOG_PATH" 2>&1; then
 			log "Profile" "Test passed."
 		else
+			rollback_ecmp_providers
 			log "Profile" "Test failed."
 			log "Profile" "Please check the core log to find out the problem."
 			log "App" "Exit."
 			return
 		fi
 	fi
+	cleanup_ecmp_backup
 	# start core
 	log "Core" "Start."
 	procd_open_instance nikki-rs
