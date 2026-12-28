@@ -233,8 +233,43 @@ sniffer_force_domain_name=$(uci -q get nikki-rs.mixin.sniffer_force_domain_name)
 sniffer_ignore_domain_name=$(uci -q get nikki-rs.mixin.sniffer_ignore_domain_name); [ -z "$sniffer_ignore_domain_name" ] && uci set nikki-rs.mixin.sniffer_ignore_domain_name=0
 sniffer_sniff=$(uci -q get nikki-rs.mixin.sniffer_sniff); [ -z "$sniffer_sniff" ] && uci set nikki-rs.mixin.sniffer_sniff=0
 
-fake_ip_filter_mode=$(uci -q get nikki-rs.mixin.fake_ip_filter_mode); [ -z "$fake_ip_filter_mode" ] && uci set nikki-rs.mixin.fake_ip_filter_mode='blacklist'
 dns_proxy_server_nameserver=$(uci -q get nikki-rs.mixin.dns_proxy_server_nameserver); [ -z "$dns_proxy_server_nameserver" ] && uci set nikki-rs.mixin.dns_proxy_server_nameserver=0
+
+# Older LuCI versions also allowed proxy resolvers in the generic table.
+migrate_proxy_nameservers() {
+	local i=-1 section legacy="" copied=0 dns_nameserver servers server
+	dns_nameserver=$(uci -q get nikki-rs.mixin.dns_nameserver)
+	while :; do
+		i=$((i + 1))
+		section="nikki-rs.@nameserver[$i]"
+		uci -q get "$section" >/dev/null || break
+		[ "$(uci -q get "$section.type")" = proxy-server-nameserver ] || continue
+		legacy="$i $legacy"
+		[ "$dns_proxy_server_nameserver" != 1 ] && [ "$dns_nameserver" = 1 ] || continue
+		[ "$(uci -q get "$section.enabled")" = 1 ] || continue
+		servers=$(uci -q -d '
+' get "$section.nameserver") || continue
+		while IFS= read -r server; do
+			[ -n "$server" ] || continue
+			if [ "$copied" = 0 ]; then
+				# The disabled dedicated list can contain factory defaults.
+				uci -q del nikki-rs.mixin.dns_proxy_server_nameservers
+				copied=1
+			fi
+			uci add_list nikki-rs.mixin.dns_proxy_server_nameservers="$server" || return 1
+		done <<EOF
+$servers
+EOF
+	done
+	if [ "$copied" = 1 ]; then
+		uci set nikki-rs.mixin.dns_proxy_server_nameserver=1 || return 1
+	fi
+	# Keep old values outside the LuCI table. Change highest indices first.
+	for i in $legacy; do
+		uci set "nikki-rs.@nameserver[$i]=legacy_nameserver" || return 1
+	done
+}
+migrate_proxy_nameservers || exit 1
 
 # since ebpf support
 

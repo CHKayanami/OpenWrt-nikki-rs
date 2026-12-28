@@ -83,13 +83,10 @@ config['dns']['fake-ip-ttl'] = uci_int(uci.get('nikki-rs', 'mixin', 'fake_ip_ttl
 config['dns']['fake-ip-filter-mode'] = uci.get('nikki-rs', 'mixin', 'fake_ip_filter_mode');
 if (uci_bool(uci.get('nikki-rs', 'mixin', 'fake_ip_filter'))) {
 	config['dns']['fake-ip-filter'] = uci_array(uci.get('nikki-rs', 'mixin', 'fake_ip_filters'));
-}
-const fake_ip_filter = load_ip_list('/etc/nikki-rs/dns/fake_ip_filter');
-if (length(fake_ip_filter) > 0) {
-	if (config['dns']['fake-ip-filter'] == null) {
-		config['dns']['fake-ip-filter'] = [];
+	const fake_ip_filter = load_ip_list('/etc/nikki-rs/dns/fake_ip_filter');
+	if (length(fake_ip_filter) > 0) {
+		push(config['dns']['fake-ip-filter'], ...fake_ip_filter);
 	}
-	push(config['dns']['fake-ip-filter'], ...fake_ip_filter);
 }
 
 const fallback_filter = load_ip_list('/etc/nikki-rs/dns/fallback_filter');
@@ -105,13 +102,10 @@ if (length(fallback_filter) > 0) {
 
 if (uci_bool(uci.get('nikki-rs', 'mixin', 'black_filter'))) {
 	config['dns']['black-filter'] = uci_array(uci.get('nikki-rs', 'mixin', 'black_filters'));
-}
-const black_filter = load_ip_list('/etc/nikki-rs/dns/black_filter');
-if (length(black_filter) > 0) {
-	if (config['dns']['black-filter'] == null) {
-		config['dns']['black-filter'] = [];
+	const black_filter = load_ip_list('/etc/nikki-rs/dns/black_filter');
+	if (length(black_filter) > 0) {
+		push(config['dns']['black-filter'], ...black_filter);
 	}
-	push(config['dns']['black-filter'], ...black_filter);
 }
 
 config['dns']['respect-rules'] = uci_bool(uci.get('nikki-rs', 'mixin', 'dns_respect_rules'));
@@ -184,13 +178,12 @@ if (uci_bool(uci.get('nikki-rs', 'mixin', 'hosts'))) {
 	}
 }
 if (uci_bool(uci.get('nikki-rs', 'mixin', 'dns_nameserver'))) {
-	config['dns']['default-nameserver'] = [];
-	config['dns']['proxy-server-nameserver'] = [];
-	config['dns']['direct-nameserver'] = [];
-	config['dns']['nameserver'] = [];
-	config['dns']['fallback'] = [];
+	const nameserver_types = ['default-nameserver', 'direct-nameserver', 'nameserver', 'fallback'];
+	for (let t in nameserver_types) {
+		config['dns'][t] = [];
+	}
 	uci.foreach('nikki-rs', 'nameserver', (section) => {
-		if (!uci_bool(section.enabled)) {
+		if (!uci_bool(section.enabled) || index(nameserver_types, section.type) < 0) {
 			return;
 		}
 		push(config['dns'][section.type], ...uci_array(section.nameserver));
@@ -358,39 +351,42 @@ if (uci_bool(uci.get('nikki-rs', 'mixin', 'dns2_enabled'))) {
 	const fallback = get('fallback', 'proxy-dns');
 	if (index(['direct-dns', 'proxy-dns'], fallback) < 0) die('Invalid DNS2 fallback');
 	push(request, { fallback: fallback });
+	const use_hosts = uci_bool(get('use_hosts', '1'));
 	const hosts = {};
-	if (uci_bool(get('use_hosts', '1')) && uci_bool(get('dnsmasq_hosts', '1'))) {
-		let suffix = '';
-		uci.foreach('dhcp', 'dnsmasq', (section) => {
-			if (section.domain) suffix = section.domain;
-		});
-		const import_host = (section, qualify) => {
-			const ips = uci_array(section.ip);
-			if (!section.name || !length(ips)) return;
-			for (let names in uci_array(section.name)) {
-				for (let name in split(names, ' ')) {
-					if (!length(name)) continue;
-					hosts[name] = ips;
-					if (qualify && suffix != '' && index(name, '.') == -1)
-						hosts[name + '.' + suffix] = ips;
+	if (use_hosts) {
+		if (uci_bool(get('dnsmasq_hosts', '1'))) {
+			let suffix = '';
+			uci.foreach('dhcp', 'dnsmasq', (section) => {
+				if (section.domain) suffix = section.domain;
+			});
+			const import_host = (section, qualify) => {
+				const ips = uci_array(section.ip);
+				if (!section.name || !length(ips)) return;
+				for (let names in uci_array(section.name)) {
+					for (let name in split(names, ' ')) {
+						if (!length(name)) continue;
+						hosts[name] = ips;
+						if (qualify && suffix != '' && index(name, '.') == -1)
+							hosts[name + '.' + suffix] = ips;
+					}
 				}
-			}
-		};
-		uci.foreach('dhcp', 'domain', (section) => import_host(section, false));
-		uci.foreach('dhcp', 'host', (section) => import_host(section, true));
+			};
+			uci.foreach('dhcp', 'domain', (section) => import_host(section, false));
+			uci.foreach('dhcp', 'host', (section) => import_host(section, true));
+		}
+		// Explicit DNS2 hosts take precedence over imported dnsmasq entries.
+		uci.foreach('nikki-rs', 'dns2_hosts', (section) => {
+			if (uci_bool(section.enabled) && section.domain) hosts[section.domain] = uci_array(section.ip);
+		});
 	}
-	// Explicit DNS2 hosts take precedence over imported dnsmasq entries.
-	uci.foreach('nikki-rs', 'dns2_hosts', (section) => {
-		if (uci_bool(section.enabled) && section.domain) hosts[section.domain] = uci_array(section.ip);
-	});
 	config['dns']['enable'] = false;
 	config['dns2'] = {
 		enable: true,
 		listen: listen,
 		ipv6: uci_bool(get('ipv6', '1')),
-		'use-hosts': uci_bool(get('use_hosts', '1')),
+		'use-hosts': use_hosts,
 		hosts: hosts,
-		'hosts-files': uci_array(get('hosts_files', [])),
+		'hosts-files': use_hosts ? uci_array(get('hosts_files', [])) : [],
 		'default-nameserver': uci_array(get('bootstrap', ['223.5.5.5'])),
 		'proxy-server-nameserver': uci_array(get('proxy_servers', [])),
 		'optimistic-cache-ttl': uci_int(get('optimistic_cache_ttl', '0')),

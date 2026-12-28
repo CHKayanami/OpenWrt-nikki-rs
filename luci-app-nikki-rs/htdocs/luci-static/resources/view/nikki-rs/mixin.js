@@ -1144,7 +1144,6 @@ return view.extend({
 
         so = o.subsection.option(form.ListValue, 'type', _('Type'));
         so.value('default-nameserver');
-        so.value('proxy-server-nameserver');
         so.value('direct-nameserver');
         so.value('nameserver');
         so.value('fallback');

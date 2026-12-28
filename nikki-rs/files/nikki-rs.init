@@ -68,7 +68,7 @@ mixin_profile() (
 		yq -M -i 'del(.hosts)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 	fi
 	if [ "$overwrite_dns_nameserver" = 1 ]; then
-		yq -M -i 'del(.dns.default-nameserver) | del(.dns.proxy-server-nameserver) | del(.dns.direct-nameserver) | del(.dns.nameserver) | del(.dns.fallback) ' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
+		yq -M -i 'del(.dns.default-nameserver) | del(.dns.direct-nameserver) | del(.dns.nameserver) | del(.dns.fallback)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 	fi
 	if [ "$overwrite_dns_proxy_server_nameserver" = 1 ]; then
 		yq -M -i 'del(.dns.proxy-server-nameserver)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
@@ -100,6 +100,7 @@ mixin_profile() (
 	if [ "$ui_internal" = 1 ]; then
 		yq -M -i 'del(.external-ui) | del(.external-ui-name) | del(.external-ui-url)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 	fi
+	# The UCI switch also selects whether to install nftables rules.
 	yq -M -i 'del(.ebpf)' "$RUN_PROFILE_PATH" 2>> "$APP_LOG_PATH" || exit 1
 
 	local mixin_rule_provider; config_get_bool mixin_rule_provider "mixin" "rule_provider" 0
