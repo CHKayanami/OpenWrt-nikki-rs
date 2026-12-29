@@ -1084,3 +1084,342 @@ export function scan_ecmp_nodes(uci_cursor, opts) {
 
 	return { nodes: nodes };
 };
+
+function non_empty_str(val) {
+	if (val == null) {
+		return null;
+	}
+	const s = trim(sprintf('%s', val));
+	return length(s) > 0 ? s : null;
+}
+
+function valid_port(val) {
+	const s = non_empty_str(val);
+	if (s == null || !match(s, /^[0-9]+$/)) {
+		return null;
+	}
+	const n = int(s);
+	return (n != null && n > 0 && n <= 65535) ? sprintf('%d', n) : null;
+}
+
+function extract_addr_port(addr) {
+	const s = non_empty_str(addr);
+	if (s == null) {
+		return null;
+	}
+	if (substr(s, 0, 1) == '[') {
+		const close_idx = index(s, ']:');
+		if (close_idx >= 0 && close_idx + 2 < length(s)) {
+			return valid_port(substr(s, close_idx + 2));
+		}
+		return null;
+	}
+	const first_colon = index(s, ':');
+	if (first_colon >= 0) {
+		if (rindex(s, ':') != first_colon) {
+			return null;
+		}
+		return valid_port(substr(s, first_colon + 1));
+	}
+	return valid_port(s);
+}
+
+function extract_listen_ports(listen) {
+	if (listen == null) {
+		return { tcp: null, udp: null };
+	}
+	if (type(listen) == 'object') {
+		return {
+			tcp: extract_addr_port(listen['tcp']),
+			udp: extract_addr_port(listen['udp'])
+		};
+	}
+	const port = extract_addr_port(listen);
+	return { tcp: port, udp: port };
+}
+
+function find_listener(listeners, listener_name, listener_type) {
+	if (type(listeners) != 'array' || listener_name == null) {
+		return null;
+	}
+	for (let x in listeners) {
+		if (type(x) == 'object' && x['name'] == listener_name && x['type'] === listener_type) {
+			return x;
+		}
+	}
+	return null;
+}
+
+function extract_yaml_dns2(dns2_obj) {
+	if (type(dns2_obj) != 'object' || !dns2_obj['enable']) {
+		return null;
+	}
+	const ports = extract_listen_ports(dns2_obj['listen']);
+	const res = {
+		dns_enabled: true,
+		dns_tcp_port: ports.tcp,
+		dns_udp_port: ports.udp,
+		dns_mode: 'real',
+		fake_ip_range: null,
+		fake_ip6_range: null
+	};
+	if (type(dns2_obj['upstreams']) == 'array') {
+		for (let upstream in dns2_obj['upstreams']) {
+			if (type(upstream) == 'object' && lc(non_empty_str(upstream['type']) ?? '') == 'fakeip') {
+				res.dns_mode = 'fake-ip';
+				res.fake_ip_range = non_empty_str(upstream['inet4-range']) ?? '198.18.0.1/16';
+				res.fake_ip6_range = non_empty_str(upstream['inet6-range']) ?? 'fc00::/18';
+				break;
+			}
+		}
+	}
+	return res;
+}
+
+export function load_hijack_profile(profile_path) {
+	const path = non_empty_str(profile_path) ?? '/etc/nikki-rs/run/config.yaml';
+	if (!access(path, 'r')) {
+		return {};
+	}
+	const process = popen(`yq -M -p yaml -o json 'del(.proxies) | del(.proxy-groups) | del(.rules) | del(.proxy-providers) | del(.rule-providers)' ${shell_quote(path)} 2>/dev/null`);
+	if (!process) {
+		return {};
+	}
+	const raw = process.read('all');
+	process.close();
+	if (raw == null || length(trim(raw)) == 0) {
+		return {};
+	}
+	try {
+		const parsed = json(raw);
+		return type(parsed) == 'object' ? parsed : {};
+	} catch (e) {
+		return {};
+	}
+};
+
+export function resolve_hijack_config(uci_cursor, opts) {
+	opts = opts ?? {};
+	const need_redir = !!opts.need_redir;
+	const need_tproxy = !!opts.need_tproxy;
+	const need_tun = !!opts.need_tun;
+	const need_dns_port = !!opts.need_dns_port;
+	const need_fake_ip = !!opts.need_fake_ip;
+	const need_dns = need_dns_port || need_fake_ip;
+
+	let profile_loaded = false;
+	let profile_cache = {};
+	const get_profile = () => {
+		if (!profile_loaded) {
+			profile_loaded = true;
+			profile_cache = load_hijack_profile(opts.profile_path);
+		}
+		return profile_cache;
+	};
+
+	const result = {
+		redir_port: null,
+		tproxy_port: null,
+		tun_device: null,
+		dns_enabled: false,
+		dns_tcp_port: null,
+		dns_udp_port: null,
+		dns_mode: null,
+		fake_ip_range: null,
+		fake_ip6_range: null
+	};
+
+	if (need_redir) {
+		const uci_redir_port = valid_port(uci_cursor.get('nikki-rs', 'mixin', 'redir_port'));
+		if (uci_redir_port != null) {
+			result.redir_port = uci_redir_port;
+		} else {
+			const profile = get_profile();
+			result.redir_port = valid_port(profile['redir-port']);
+			if (result.redir_port == null) {
+				const redirect_listener_name = non_empty_str(uci_cursor.get('nikki-rs', 'core', 'redirect_listener_name'));
+				const listener = find_listener(profile['listeners'], redirect_listener_name, 'redir');
+				if (listener != null) {
+					result.redir_port = valid_port(listener['port']);
+				}
+			}
+		}
+	}
+
+	if (need_tproxy) {
+		const uci_tproxy_port = valid_port(uci_cursor.get('nikki-rs', 'mixin', 'tproxy_port'));
+		if (uci_tproxy_port != null) {
+			result.tproxy_port = uci_tproxy_port;
+		} else {
+			const profile = get_profile();
+			result.tproxy_port = valid_port(profile['tproxy-port']);
+			if (result.tproxy_port == null) {
+				const tproxy_listener_name = non_empty_str(uci_cursor.get('nikki-rs', 'core', 'tproxy_listener_name'));
+				const listener = find_listener(profile['listeners'], tproxy_listener_name, 'tproxy');
+				if (listener != null) {
+					result.tproxy_port = valid_port(listener['port']);
+				}
+			}
+		}
+	}
+
+	if (need_tun) {
+		const uci_tun_enabled = uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'tun_enabled'));
+		const uci_tun_device = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'tun_device'));
+		if (uci_tun_enabled === true && uci_tun_device != null) {
+			result.tun_device = uci_tun_device;
+		} else {
+			const profile = get_profile();
+			if (uci_tun_enabled !== false) {
+				const tun_obj = type(profile['tun']) == 'object' ? profile['tun'] : null;
+				const tun_active = (uci_tun_enabled === true) || (tun_obj != null && !!tun_obj['enable']);
+				if (tun_active) {
+					result.tun_device = uci_tun_device ?? (tun_obj != null ? non_empty_str(tun_obj['device']) : null);
+				}
+			}
+			if (result.tun_device == null) {
+				const tun_listener_name = non_empty_str(uci_cursor.get('nikki-rs', 'core', 'tun_listener_name'));
+				const listener = find_listener(profile['listeners'], tun_listener_name, 'tun');
+				if (listener != null) {
+					result.tun_device = non_empty_str(listener['device']);
+				}
+			}
+		}
+	}
+
+	if (need_dns) {
+		const uci_dns2_enabled = uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'dns2_enabled'));
+		const uci_dns_enabled = uci_bool(uci_cursor.get('nikki-rs', 'mixin', 'dns_enabled'));
+
+		const resolve_legacy_dns_fields = () => {
+			result.dns_enabled = true;
+			if (need_dns_port) {
+				const uci_dns_listen = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns_listen'));
+				let ports;
+				if (uci_dns_listen != null) {
+					ports = extract_listen_ports(uci_dns_listen);
+				} else {
+					const profile = get_profile();
+					const dns_obj = type(profile['dns']) == 'object' ? profile['dns'] : null;
+					ports = dns_obj != null ? extract_listen_ports(dns_obj['listen']) : { tcp: null, udp: null };
+				}
+				result.dns_tcp_port = ports.tcp;
+				result.dns_udp_port = ports.udp;
+			}
+			if (need_fake_ip) {
+				const uci_dns_mode = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns_mode'));
+				let dns_mode = uci_dns_mode;
+				if (dns_mode == null) {
+					const profile = get_profile();
+					const dns_obj = type(profile['dns']) == 'object' ? profile['dns'] : null;
+					dns_mode = dns_obj != null ? non_empty_str(dns_obj['enhanced-mode']) : null;
+				}
+				dns_mode = dns_mode != null ? lc(dns_mode) : null;
+				result.dns_mode = dns_mode;
+				if (dns_mode == 'fake-ip') {
+					const uci_fake_ip_range = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'fake_ip_range'));
+					if (uci_fake_ip_range != null) {
+						result.fake_ip_range = uci_fake_ip_range;
+					} else {
+						const profile = get_profile();
+						const dns_obj = type(profile['dns']) == 'object' ? profile['dns'] : null;
+						result.fake_ip_range = dns_obj != null ? non_empty_str(dns_obj['fake-ip-range']) : null;
+					}
+					const uci_fake_ip6_range = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'fake_ip6_range'));
+					if (uci_fake_ip6_range != null) {
+						result.fake_ip6_range = uci_fake_ip6_range;
+					} else {
+						const profile = get_profile();
+						const dns_obj = type(profile['dns']) == 'object' ? profile['dns'] : null;
+						result.fake_ip6_range = dns_obj != null ? non_empty_str(dns_obj['fake-ip-range6']) : null;
+					}
+				}
+			}
+		};
+
+		if (uci_dns2_enabled === true) {
+			// LuCI DNS2 takes priority: prefer LuCI dns2_* overrides, fall back to YAML dns2.
+			result.dns_enabled = true;
+			let yaml_dns2_loaded = false;
+			let yaml_dns2 = null;
+			const get_yaml_dns2 = () => {
+				if (!yaml_dns2_loaded) {
+					yaml_dns2_loaded = true;
+					yaml_dns2 = extract_yaml_dns2(get_profile()['dns2']);
+				}
+				return yaml_dns2;
+			};
+
+			if (need_dns_port) {
+				const uci_dns2_listen = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns2_listen'));
+				if (uci_dns2_listen != null) {
+					const ports = extract_listen_ports(uci_dns2_listen);
+					result.dns_tcp_port = ports.tcp;
+					result.dns_udp_port = ports.udp;
+				} else {
+					const y = get_yaml_dns2();
+					if (y != null) {
+						result.dns_tcp_port = y.dns_tcp_port;
+						result.dns_udp_port = y.dns_udp_port;
+					} else {
+						result.dns_tcp_port = '1053';
+						result.dns_udp_port = '1053';
+					}
+				}
+			}
+			if (need_fake_ip) {
+				const uci_foreign_mode = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns2_foreign_mode'));
+				let foreign_mode = uci_foreign_mode != null ? lc(uci_foreign_mode) : null;
+				if (foreign_mode == null) {
+					const y = get_yaml_dns2();
+					foreign_mode = y != null ? (y.dns_mode == 'fake-ip' ? 'fakeip' : 'real') : 'fakeip';
+				}
+				if (foreign_mode == 'fakeip') {
+					result.dns_mode = 'fake-ip';
+					const uci_fake_ip_range = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns2_fake_ip_range'));
+					if (uci_fake_ip_range != null) {
+						result.fake_ip_range = uci_fake_ip_range;
+					} else {
+						const y = get_yaml_dns2();
+						result.fake_ip_range = (y != null && y.fake_ip_range != null) ? y.fake_ip_range : '198.18.0.1/16';
+					}
+					const uci_fake_ip6_range = non_empty_str(uci_cursor.get('nikki-rs', 'mixin', 'dns2_fake_ip6_range'));
+					if (uci_fake_ip6_range != null) {
+						result.fake_ip6_range = uci_fake_ip6_range;
+					} else {
+						const y = get_yaml_dns2();
+						result.fake_ip6_range = (y != null && y.fake_ip6_range != null) ? y.fake_ip6_range : 'fc00::/18';
+					}
+				} else {
+					result.dns_mode = 'real';
+				}
+			}
+		} else if (uci_dns_enabled === true) {
+			// Only legacy DNS is enabled in LuCI: use LuCI dns_* overrides, fall back to YAML dns only.
+			resolve_legacy_dns_fields();
+		} else {
+			// Neither DNS2 nor legacy DNS is enabled in LuCI: prefer YAML dns2, then fall back to YAML dns.
+			const profile = get_profile();
+			const yaml_dns2 = extract_yaml_dns2(profile['dns2']);
+			if (yaml_dns2 != null) {
+				result.dns_enabled = true;
+				if (need_dns_port) {
+					result.dns_tcp_port = yaml_dns2.dns_tcp_port;
+					result.dns_udp_port = yaml_dns2.dns_udp_port;
+				}
+				if (need_fake_ip) {
+					result.dns_mode = yaml_dns2.dns_mode;
+					result.fake_ip_range = yaml_dns2.fake_ip_range;
+					result.fake_ip6_range = yaml_dns2.fake_ip6_range;
+				}
+			} else if (uci_dns_enabled !== false) {
+				const dns_obj = type(profile['dns']) == 'object' ? profile['dns'] : null;
+				if (dns_obj != null && !!dns_obj['enable']) {
+					resolve_legacy_dns_fields();
+				}
+			}
+		}
+	}
+
+	return result;
+};

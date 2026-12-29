@@ -98,3 +98,48 @@ prepare_files() {
 log() {
 	echo "[$(date "+%Y-%m-%d %H:%M:%S")] [$1] $2" >> "$APP_LOG_PATH"
 }
+
+load_hijack_config() {
+	local output fields="" arg
+	for arg in "$@"; do
+		fields="${fields:+$fields }$arg"
+	done
+	output=$(NIKKI_PROFILE_PATH="$RUN_PROFILE_PATH" NIKKI_NEED_FIELDS="$fields" ucode -S -e '
+		import { cursor } from "uci";
+		import { resolve_hijack_config, shell_quote } from "/etc/nikki-rs/ucode/include.uc";
+
+		const fields = split(trim(getenv("NIKKI_NEED_FIELDS") ?? ""), " ");
+		const opts = { profile_path: getenv("NIKKI_PROFILE_PATH") };
+		for (let f in fields) {
+			if (f == "all") {
+				opts.need_redir = true;
+				opts.need_tproxy = true;
+				opts.need_tun = true;
+				opts.need_dns_port = true;
+				opts.need_fake_ip = true;
+			} else if (f == "redir") {
+				opts.need_redir = true;
+			} else if (f == "tproxy") {
+				opts.need_tproxy = true;
+			} else if (f == "tun") {
+				opts.need_tun = true;
+			} else if (f == "dns_port") {
+				opts.need_dns_port = true;
+			} else if (f == "fake_ip") {
+				opts.need_fake_ip = true;
+			}
+		}
+
+		const cfg = resolve_hijack_config(cursor(), opts);
+		printf("hijack_redir_port=%s\n", shell_quote(cfg.redir_port ?? ""));
+		printf("hijack_tproxy_port=%s\n", shell_quote(cfg.tproxy_port ?? ""));
+		printf("hijack_tun_device=%s\n", shell_quote(cfg.tun_device ?? ""));
+		printf("hijack_dns_enabled=%s\n", shell_quote(cfg.dns_enabled ? "1" : "0"));
+		printf("hijack_dns_tcp_port=%s\n", shell_quote(cfg.dns_tcp_port ?? ""));
+		printf("hijack_dns_udp_port=%s\n", shell_quote(cfg.dns_udp_port ?? ""));
+		printf("hijack_dns_mode=%s\n", shell_quote(cfg.dns_mode ?? ""));
+		printf("hijack_fake_ip_range=%s\n", shell_quote(cfg.fake_ip_range ?? ""));
+		printf("hijack_fake_ip6_range=%s\n", shell_quote(cfg.fake_ip6_range ?? ""));
+	') || return 1
+	eval "$output"
+}

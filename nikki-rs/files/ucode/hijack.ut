@@ -6,7 +6,7 @@
 	import { readfile, writefile } from 'fs';
 	import { cursor } from 'uci';
 	import { connect } from 'ubus';
-	import { uci_bool, uci_array, get_cgroups_version, get_users, get_groups, get_cgroups, load_profile, load_ip_list } from '/etc/nikki-rs/ucode/include.uc';
+	import { uci_bool, uci_array, get_cgroups_version, get_users, get_groups, get_cgroups, resolve_hijack_config, load_ip_list } from '/etc/nikki-rs/ucode/include.uc';
 
 	const fw4 = require('fw4');
 
@@ -18,65 +18,6 @@
 
 	const uci = cursor();
 	const ubus = connect();
-
-	const profile = load_profile();
-
-	let redir_port;
-	let tproxy_port;
-	let tun_device;
-	let dns_port;
-	let fake_ip_range;
-	let fake_ip6_range;
-
-	const redirect_listener_name = uci.get('nikki-rs', 'core', 'redirect_listener_name');
-	const tproxy_listener_name = uci.get('nikki-rs', 'core', 'tproxy_listener_name');
-	const tun_listener_name = uci.get('nikki-rs', 'core', 'tun_listener_name');
-
-	if (profile['redir-port']) {
-		redir_port = profile['redir-port']
-	} else {
-		const profile_listeners = filter(profile['listeners'], (x) => x['name'] == redirect_listener_name && x['type'] === 'redir');
-		if (length(profile_listeners) > 0) {
-			redir_port = profile_listeners[0]['port'];
-		}
-	}
-	if (profile['tproxy-port']) {
-		tproxy_port = profile['tproxy-port']
-	} else {
-		const profile_listeners = filter(profile['listeners'], (x) => x['name'] == tproxy_listener_name && x['type'] === 'tproxy');
-		if (length(profile_listeners) > 0) {
-			tproxy_port = profile_listeners[0]['port'];
-		}
-	}
-	if (profile['tun'] && profile['tun']['enable'] && profile['tun']['device']) {
-		tun_device = profile['tun']['device'];
-	} else {
-		const profile_listeners = filter(profile['listeners'], (x) => x['name'] == tun_listener_name && x['type'] === 'tun');
-		if (length(profile_listeners) > 0) {
-			tun_device = profile_listeners[0]['device'];
-		}
-	}
-
-	if (profile['dns2'] && profile['dns2']['enable']) {
-		const listen = profile['dns2']['listen'];
-		const address = type(listen) == 'object' ? listen['udp'] : listen;
-		const colon = rindex(address, ':');
-		if (colon >= 0) dns_port = substr(address, colon + 1);
-		for (let upstream in profile['dns2']['upstreams']) {
-			if (upstream['type'] == 'fakeip') {
-				fake_ip_range = upstream['inet4-range'] ?? '198.18.0.1/16';
-				fake_ip6_range = upstream['inet6-range'] ?? 'fc00::/18';
-			}
-		}
-	} else if (profile['dns']) {
-		const dns_listen = profile['dns']['listen'];
-		const dns_listen_rindex = rindex(dns_listen, ':');
-		if (dns_listen_rindex >= 0 && dns_listen_rindex + 1 < length(dns_listen)) {
-			dns_port = substr(dns_listen, dns_listen_rindex + 1);
-		}
-		fake_ip_range = profile['dns']['fake-ip-range'];
-		fake_ip6_range = profile['dns']['fake-ip-range6'];
-	}
 
 	uci.load('nikki-rs');
 
@@ -94,6 +35,22 @@
 	const ipv4_proxy = uci_bool(uci.get('nikki-rs', 'proxy', 'ipv4_proxy'));
 	const ipv6_proxy = uci_bool(uci.get('nikki-rs', 'proxy', 'ipv6_proxy'));
 	const fake_ip_ping_hijack = uci_bool(uci.get('nikki-rs', 'proxy', 'fake_ip_ping_hijack'));
+
+	const runtime = resolve_hijack_config(uci, {
+		need_redir: tcp_mode == 'redirect',
+		need_tproxy: tcp_mode == 'tproxy' || udp_mode == 'tproxy',
+		need_tun: tcp_mode == 'tun' || udp_mode == 'tun',
+		need_dns_port: ipv4_dns_hijack || ipv6_dns_hijack,
+		need_fake_ip: true
+	});
+
+	const redir_port = runtime.redir_port;
+	const tproxy_port = runtime.tproxy_port;
+	const tun_device = runtime.tun_device;
+	const dns_tcp_port = runtime.dns_tcp_port;
+	const dns_udp_port = runtime.dns_udp_port;
+	const fake_ip_range = runtime.fake_ip_range;
+	const fake_ip6_range = runtime.fake_ip6_range;
 
 	const router_proxy = uci_bool(uci.get('nikki-rs', 'proxy', 'router_proxy'));
 	const router_access_control = [];
@@ -208,6 +165,29 @@
 	}
 	if (ipv6_dns_hijack) {
 		push(dns_hijack_nfproto, 'ipv6');
+	}
+
+	const dns_hijack_l4proto = [];
+	if (dns_tcp_port != null) {
+		push(dns_hijack_l4proto, 'tcp');
+	}
+	if (dns_udp_port != null) {
+		push(dns_hijack_l4proto, 'udp');
+	}
+	const dns_hijack_enabled = length(dns_hijack_nfproto) > 0 && length(dns_hijack_l4proto) > 0;
+	const dns_hijack_l4proto_expr = length(dns_hijack_l4proto) == 1
+		? dns_hijack_l4proto[0]
+		: `{ ${join(', ', dns_hijack_l4proto)} }`;
+	const dns_hijack_targets = [];
+	if (dns_tcp_port != null && dns_udp_port != null && dns_tcp_port == dns_udp_port) {
+		push(dns_hijack_targets, { proto: '{ tcp, udp }', port: dns_tcp_port });
+	} else {
+		if (dns_tcp_port != null) {
+			push(dns_hijack_targets, { proto: 'tcp', port: dns_tcp_port });
+		}
+		if (dns_udp_port != null) {
+			push(dns_hijack_targets, { proto: 'udp', port: dns_udp_port });
+		}
 	}
 
 	const proxy_nfproto = [];
@@ -348,21 +328,45 @@ table inet nikki-rs {
 	}
 
 	{% if (router_proxy): %}
-	{% if (length(dns_hijack_nfproto) > 0): %}
+	{% if (dns_hijack_enabled): %}
 	chain router_dns_hijack {
 		{% for (let access_control in router_access_control): %}
 		{% if (length(access_control['user']) == 0 && length(access_control['group']) == 0 && length(access_control['cgroup']) == 0): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
+		{% endif %}
 		{% else %}
 		{% if (length(access_control['user']) > 0): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter return #
+		{% endif %}
 		{% endif %}
 		{% if (length(access_control['group']) > 0): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter return #
+		{% endif %}
 		{% endif %}
 		{% if (cgroups_version == 2 && length(access_control['cgroup']) > 0): %}
 		{% for (let cgroup in access_control['cgroup']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter return #
+		{% endif %}
 		{% endfor %}
 		{% endif %}
 		{% endif %}
@@ -396,27 +400,27 @@ table inet nikki-rs {
 	chain router_tproxy {
 		{% for (let access_control in router_access_control): %}
 		{% if (length(access_control['user']) == 0 && length(access_control['group']) == 0 && length(access_control['cgroup']) == 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% else %}
 		{% if (length(access_control['user']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } meta skuid { {{ join(', ', access_control['user']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endif %}
 		{% if (length(access_control['group']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } meta skgid { {{ join(', ', access_control['group']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endif %}
 		{% if (cgroups_version == 2 && length(access_control['cgroup']) > 0): %}
 		{% for (let cgroup in access_control['cgroup']): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endfor %}
@@ -430,27 +434,27 @@ table inet nikki-rs {
 	chain router_tun {
 		{% for (let access_control in router_access_control): %}
 		{% if (length(access_control['user']) == 0 && length(access_control['group']) == 0 && length(access_control['cgroup']) == 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% else %}
 		{% if (length(access_control['user']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skuid { {{ join(', ', access_control['user']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } meta skuid { {{ join(', ', access_control['user']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endif %}
 		{% if (length(access_control['group']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} meta skgid { {{ join(', ', access_control['group']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } meta skgid { {{ join(', ', access_control['group']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endif %}
 		{% if (cgroups_version == 2 && length(access_control['cgroup']) > 0): %}
 		{% for (let cgroup in access_control['cgroup']): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } socket cgroupv2 level {{ length(split(cgroup, '/')) }} "{{ cgroup }}" {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} counter accept {% else %} counter return {% endif %} #
 		{% endfor %}
@@ -462,24 +466,48 @@ table inet nikki-rs {
 	{% endif %}
 
 	{% if (lan_proxy): %}
-	{% if (length(dns_hijack_nfproto) > 0): %}
+	{% if (dns_hijack_enabled): %}
 	chain lan_dns_hijack {
 		{% for (let access_control in lan_access_control): %}
 		{% if (length(access_control['ip']) == 0 && length(access_control['ip6']) == 0 && length(access_control['mac']) == 0): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
+		{% endif %}
 		{% else %}
 		{% if (length(access_control['ip']) > 0): %}
 		{% if (ipv4_dns_hijack): %}
-		meta l4proto { tcp, udp } ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta l4proto {{ target.proto }} ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter return #
+		{% endif %}
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['ip6']) > 0): %}
 		{% if (ipv6_dns_hijack): %}
-		meta l4proto { tcp, udp } ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta l4proto {{ target.proto }} ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter return #
+		{% endif %}
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['mac']) > 0): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter {% if (access_control['dns']): %} redirect to :{{ dns_port }} {% else %} return {% endif %} #
+		{% if (access_control['dns']): %}
+		{% for (let target in dns_hijack_targets): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ target.proto }} ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter redirect to :{{ target.port }} #
+		{% endfor %}
+		{% else %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter return #
+		{% endif %}
 		{% endif %}
 		{% endif %}
 		{% endfor %}
@@ -514,15 +542,15 @@ table inet nikki-rs {
 	chain lan_tproxy {
 		{% for (let access_control in lan_access_control): %}
 		{% if (length(access_control['ip']) == 0 && length(access_control['ip6']) == 0 && length(access_control['mac']) == 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} tproxy to :{{ tproxy_port }} {% if (lan_ct_cache): %} goto lan_ct_store_tproxy {% else %} counter accept {% endif %} {% else %} counter return {% endif %} #
 		{% else %}
 		{% if (length(access_control['ip']) > 0): %}
-		{% if (access_control['dns']): %}
+		{% if (dns_hijack_enabled && access_control['dns']): %}
 		{% if (ipv4_dns_hijack): %}
-		meta l4proto { tcp, udp } ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter return #
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter return #
 		{% endif %}
 		{% endif %}
 		{% if (ipv4_proxy): %}
@@ -530,9 +558,9 @@ table inet nikki-rs {
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['ip6']) > 0): %}
-		{% if (access_control['dns']): %}
+		{% if (dns_hijack_enabled && access_control['dns']): %}
 		{% if (ipv6_dns_hijack): %}
-		meta l4proto { tcp, udp } ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter return #
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter return #
 		{% endif %}
 		{% endif %}
 		{% if (ipv6_proxy): %}
@@ -540,8 +568,8 @@ table inet nikki-rs {
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['mac']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } ether saddr { {{ join(', ', access_control['mac']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tproxy_fw_umask }} | {{ tproxy_fw_mark }} tproxy to :{{ tproxy_port }} {% if (lan_ct_cache): %} goto lan_ct_store_tproxy {% else %} counter accept {% endif %} {% else %} counter return {% endif %} #
 		{% endif %}
@@ -554,15 +582,15 @@ table inet nikki-rs {
 	chain lan_tun {
 		{% for (let access_control in lan_access_control): %}
 		{% if (length(access_control['ip']) == 0 && length(access_control['ip6']) == 0 && length(access_control['mac']) == 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} {% if (lan_ct_cache): %} goto lan_ct_store_tun {% else %} counter accept {% endif %} {% else %} counter return {% endif %} #
 		{% else %}
 		{% if (length(access_control['ip']) > 0): %}
-		{% if (access_control['dns']): %}
+		{% if (dns_hijack_enabled && access_control['dns']): %}
 		{% if (ipv4_dns_hijack): %}
-		meta l4proto { tcp, udp } ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter return #
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip saddr { {{ join(', ', access_control['ip']) }} } th dport 53 counter return #
 		{% endif %}
 		{% endif %}
 		{% if (ipv4_proxy): %}
@@ -570,9 +598,9 @@ table inet nikki-rs {
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['ip6']) > 0): %}
-		{% if (access_control['dns']): %}
+		{% if (dns_hijack_enabled && access_control['dns']): %}
 		{% if (ipv6_dns_hijack): %}
-		meta l4proto { tcp, udp } ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter return #
+		meta l4proto {{ dns_hijack_l4proto_expr }} ip6 saddr { {{ join(', ', access_control['ip6']) }} } th dport 53 counter return #
 		{% endif %}
 		{% endif %}
 		{% if (ipv6_proxy): %}
@@ -580,8 +608,8 @@ table inet nikki-rs {
 		{% endif %}
 		{% endif %}
 		{% if (length(access_control['mac']) > 0): %}
-		{% if (access_control['dns']): %}
-		meta nfproto @dns_hijack_nfproto meta l4proto { tcp, udp } ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter return #
+		{% if (dns_hijack_enabled && access_control['dns']): %}
+		meta nfproto @dns_hijack_nfproto meta l4proto {{ dns_hijack_l4proto_expr }} ether saddr { {{ join(', ', access_control['mac']) }} } th dport 53 counter return #
 		{% endif %}
 		meta nfproto @proxy_nfproto meta l4proto { tcp, udp } ether saddr { {{ join(', ', access_control['mac']) }} } {% if (access_control['proxy']): %} meta mark set meta mark & {{ tun_fw_umask }} | {{ tun_fw_mark }} {% if (lan_ct_cache): %} goto lan_ct_store_tun {% else %} counter accept {% endif %} {% else %} counter return {% endif %} #
 		{% endif %}
@@ -599,7 +627,7 @@ table inet nikki-rs {
 		{% elif (cgroups_version == 2): %}
 		socket cgroupv2 level 2 "services/{{ cgroup_name }}" counter return
 		{% endif %}
-		{% if (length(dns_hijack_nfproto) > 0): %}
+		{% if (dns_hijack_enabled): %}
 		jump router_dns_hijack
 		{% endif %}
 		{% if (tcp_mode == 'redirect'): %}
@@ -676,7 +704,7 @@ table inet nikki-rs {
 	{% if (lan_proxy): %}
 	chain dstnat {
 		type nat hook prerouting priority dstnat + 1; policy accept;
-		{% if (length(dns_hijack_nfproto) > 0): %}
+		{% if (dns_hijack_enabled): %}
 		iifname @lan_inbound_device jump lan_dns_hijack
 		{% endif %}
 		{% if (tcp_mode == 'redirect'): %}
